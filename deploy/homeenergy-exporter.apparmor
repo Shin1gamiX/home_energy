@@ -1,0 +1,33 @@
+#include <tunables/global>
+
+profile homeenergy-exporter flags=(mediate_deleted) {
+  #include <abstractions/base>
+
+  /usr/bin/python3{,.[0-9]*} mrix,
+  /usr/{,local/}lib/python3{,.[0-9]*}/ r,
+  /usr/{,local/}lib/python3{,.[0-9]*}/** mr,
+  /usr/share/zoneinfo/{,**} r,
+  /etc/{passwd,group,nsswitch.conf} r,
+  @{PROC}/@{pid}/attr/{apparmor/,}current r,
+  @{PROC}/@{pid}/mountinfo r,
+
+  /var/lib/homeenergy-hardening/services/verify-exporter-access.py r,
+  /var/www/homeenergy/server/ r,
+  /var/www/homeenergy/server/{export_energy,connection_health,energy_summary,history_store}.py r,
+  /var/www/homeenergy/server/__pycache__/{export_energy,connection_health,energy_summary,history_store}.*.pyc r,
+
+  # systemd binds the directory read-only so a replacement WAL or SHM is
+  # immediately visible. Only Recorder's exact filenames are accessible.
+  /run/homeenergy-source/home-assistant_v2.db{,-wal,-shm,-journal} rk,
+  /run/homeenergy-health/health.json r,
+  deny /{,var/}run/docker.sock rw,
+
+  /var/www/homeenergy/runtime/ rw,
+  /var/www/homeenergy/runtime/energy.{json,tmp} rw,
+  /var/www/homeenergy/runtime/history.sqlite3{,-journal,-wal,-shm} rwk,
+  /var/www/homeenergy/runtime/history/ rw,
+  /var/www/homeenergy/runtime/history/{index,????-??-??}.{json,tmp} rw,
+  # SQLite may spill a sort into the service-private temporary directory.
+  owner /{tmp,var/tmp}/etilqs_* rwk,
+  signal (receive) peer=unconfined,
+}

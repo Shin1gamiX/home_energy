@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Home Energy connection observations every thirty seconds
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=homeenergy-fixed-health.service
+
+[Install]
+WantedBy=timers.target

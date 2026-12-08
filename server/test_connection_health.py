@@ -117,6 +117,77 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
 
+class FileHealthTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'health.json'
+        with patch.dict(os.environ, {'ENERGY_HEALTH_RESULT': str(self.path),
+                                     'ENERGY_HEALTH_CONTAINER': 'unused'}, clear=True):
+            self.monitor = HealthMonitor.from_environment()
+
+    def write(self, timestamp, state='up'):
+        replacement = self.path.with_suffix('.next')
+        replacement.write_text(json.dumps({'checked_at': timestamp,
+                                           'checks': dict.fromkeys(('vpn', 'dongle', 'collector'), state)}))
+        replacement.replace(self.path)
+
+    def vpn(self, now):
+        return self.monitor.snapshot(now, {})['checks']['vpn']
+
+    def test_reads_atomic_replacement_without_docker_or_threads(self):
+        with patch('connection_health.ThreadPoolExecutor', side_effect=AssertionError), \
+                patch('connection_health.subprocess.run', side_effect=AssertionError):
+            self.assertEqual(self.vpn(NOW), {'state': 'unknown', 'checked_at': None})
+            self.write(NOW)
+            self.assertEqual(self.vpn(NOW), {'state': 'up', 'checked_at': NOW})
+            self.write(NOW + 30, 'unknown')
+            self.assertEqual(self.vpn(NOW + 30), {'state': 'unknown', 'checked_at': NOW + 30})
+        self.assertIsNone(self.monitor.probe)
+        self.assertIsNone(self.monitor.executor)
+
+    def test_streak_uses_distinct_observations_and_honors_live_telemetry(self):
+        self.write(NOW, 'down')
+        for delta in (0, 5, 10, 15, 20, 25):
+            self.assertEqual(self.vpn(NOW + delta), {'state': 'checking', 'checked_at': NOW})
+        self.write(NOW + 30, 'down')
+        self.assertEqual(self.vpn(NOW + 30)['state'], 'checking')
+        self.write(NOW + 10)  # A reordered result must not undo the newer observation.
+        self.assertEqual(self.vpn(NOW + 35), {'state': 'checking', 'checked_at': NOW + 30})
+        self.write(NOW + 60, 'down')
+        self.assertEqual(self.vpn(NOW + 60)['state'], 'down')
+        live = self.monitor.snapshot(NOW + 60, {'status': 'live', 'updated_at': NOW + 60})
+        self.assertEqual(live['checks']['vpn']['state'], 'unknown')
+        self.write(NOW + 90)
+        self.assertEqual(self.vpn(NOW + 90)['state'], 'up')
+
+    def test_expiry_and_malformed_inputs_do_not_report_equipment_outages(self):
+        self.write(NOW, 'down')
+        self.assertEqual(self.vpn(NOW + 90), {'state': 'checking', 'checked_at': NOW})
+        self.assertEqual(self.vpn(NOW + 91), {'state': 'unknown', 'checked_at': None})
+        for timestamp in (True, None, float('nan'), NOW + 101, 10**400):
+            self.write(timestamp)
+            self.assertEqual(self.vpn(NOW + 100), {'state': 'unknown', 'checked_at': None})
+        self.write(NOW + 100, 'other')
+        self.assertEqual(self.vpn(NOW + 100)['state'], 'unknown')
+        for data in (b'{', b'{}', b'[' * 1024, b' ' * 1025):
+            self.path.write_bytes(data)
+            self.assertEqual(self.vpn(NOW + 100), {'state': 'unknown', 'checked_at': None})
+        self.write(NOW + 100, 'down')
+        self.assertEqual(self.vpn(NOW + 100), {'state': 'checking', 'checked_at': NOW + 100})
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'Linux file type checks')
+    def test_non_regular_files_and_symlinks_are_ignored(self):
+        os.mkfifo(self.path)
+        self.assertEqual(self.vpn(NOW)['state'], 'unknown')
+        self.path.unlink()
+        self.write(NOW)
+        target = self.path.with_suffix('.target')
+        self.path.rename(target)
+        self.path.symlink_to(target)
+        self.assertEqual(self.vpn(NOW)['state'], 'unknown')
+
+
 class ProbeTests(unittest.TestCase):
     TABLE = 'sl local_address rem_address st\n0: 00000000:22C3 00000000:0000 0A\n1: 0100080A:22C3 0500080A:BB00 01\n'
 
