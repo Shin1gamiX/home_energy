@@ -37,3 +37,33 @@
             {%- endif -%}
           {%- endfor -%}
           {{ dict(found.pairs) }}
+
+- triggers:
+    - trigger: time_pattern
+      seconds: "/5"
+  sensor:
+    - name: Home Energy Grid Observations
+      default_entity_id: sensor.home_energy_grid_observations
+      unique_id: home_energy_grid_observations
+      state: "1"
+      attributes:
+        reports: >-
+          {%- set main = 'sensor.anenji_anj_11kw_48v_wifi_p_' -%}
+          {%- set inputs = [('grid_voltage', 'V'), ('grid_frequency', 'Hz'), ('inverter_time', none)] -%}
+          {%- set found = namespace(pairs=[]) -%}
+          {%- for suffix, unit in inputs -%}
+            {%- set sensor = states[main ~ suffix] -%}
+            {%- if sensor is defined and sensor is not none and sensor.last_reported is defined
+                  and not sensor.attributes.get('restored', false) -%}
+              {%- set reported = as_timestamp(sensor.last_reported, none) -%}
+              {%- if suffix == 'inverter_time' -%}
+                {%- set valid = sensor.state | regex_match('^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$') -%}
+              {%- else -%}
+                {%- set valid = sensor.attributes.get('unit_of_measurement') == unit and is_number(sensor.state) -%}
+              {%- endif -%}
+              {%- if valid and reported is not none -%}
+                {%- set found.pairs = found.pairs + [(suffix, [sensor.state, reported])] -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ dict(found.pairs) }}
