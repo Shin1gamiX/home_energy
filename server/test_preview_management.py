@@ -6,7 +6,7 @@ import json
 from threading import Thread
 import unittest
 
-from management_ha import CONTROLS, WRITE_LIMITS
+from management_ha import ALWAYS_CONFIRM, CONTROLS, WRITE_LIMITS
 from preview_management import API, CHOICES, DEFAULTS, LOGIN, PROTECTED, PreviewServer
 
 
@@ -92,9 +92,31 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(fields.limits[key], (*WRITE_LIMITS[key], 1))
         self.assertEqual(fields.options, {key: list(options) for key, options in CHOICES.items()})
 
-    def save(self, changes, revision=0, scenario='online', cookie=None):
-        body = dict(changes=changes, revision=revision, scenario=scenario)
+    def save(self, changes, revision=0, scenario='online', cookie=None, confirmed=None):
+        if confirmed is None:
+            confirmed = sorted(ALWAYS_CONFIRM.intersection(changes)) if isinstance(changes, dict) else []
+        body = dict(changes=changes, revision=revision, scenario=scenario, confirmed=confirmed)
         return self.request(API + 'save', body, cookie)[:2]
+
+    def test_running_preview_preserves_cutoff_and_requires_explicit_review(self):
+        initial = self.login()
+        self.assertEqual(initial['previewBlocks']['online'], {'cutoff': 'running'})
+        self.assertEqual(initial['previewBlocks']['standby'], {})
+        self.assertEqual(initial['previewBlocks']['charging'], {
+            'cutoff': 'running', 'charge': 'charging', 'maxAC': 'charging', 'maxCharge': 'charging'})
+        for scenario in ('online', 'charging'):
+            self.assertEqual(self.save({'cutoff': 20}, scenario=scenario)[0], 409)
+        for key, value in (('charge', 'PV Only'), ('maxCharge', 120), ('maxAC', 40)):
+            self.assertEqual(self.save({'grid': 40, key: value}, scenario='charging')[0], 409)
+        changes = {'output': 'PV-Battery-Utility', 'grid': 40, 'return': 50,
+                   'auxiliaryOutput': 'SBU', 'auxiliaryCharge': 'OSO',
+                   'outputEnd': '06:00', 'chargeEnd': '07:00'}
+        for invalid in ([], ['output'], ['grid', 'grid'], ['grid', {}], True):
+            self.assertEqual(self.save(changes, scenario='charging', confirmed=invalid)[0], 400)
+        self.assertEqual(self.session(), initial)
+        status, saved = self.save(changes, scenario='charging')
+        self.assertEqual((status, saved['remaining']), (200, 60))
+        self.assertEqual(saved['values'], initial['values'] | changes)
 
     def test_authentication_and_logout(self):
         self.assertEqual(self.session(), {'authenticated': False})
@@ -130,7 +152,7 @@ class ManagementTest(unittest.TestCase):
                    'grid': 40, 'return': 50, 'auxiliaryOutput': 'SBU', 'auxiliaryCharge': 'OSO',
                    'outputStart': '23:59', 'outputEnd': '07:25', 'chargeStart': '04:36',
                    'chargeEnd': '18:22', 'buzzer': 'Beeps Off', 'backlight': False, 'autoReturn': False}
-        status, snapshot = self.save(changes)
+        status, snapshot = self.save(changes, scenario='standby')
         self.assertEqual(status, 200)
         self.assertEqual(snapshot['values'], changes | PROTECTED)
         self.assertEqual(snapshot['revision'], 1)
@@ -144,7 +166,7 @@ class ManagementTest(unittest.TestCase):
     def test_limit_minima_and_cooldown(self):
         self.login()
         changes = {'cutoff': 5, 'maxCharge': 10, 'maxAC': 10}
-        status, snapshot = self.save(changes)
+        status, snapshot = self.save(changes, scenario='standby')
         self.assertEqual(status, 200)
         self.assertEqual(snapshot['values'], DEFAULTS | PROTECTED | changes)
         self.assertEqual(self.save({'maxCharge': 20}, 1)[0], 429)

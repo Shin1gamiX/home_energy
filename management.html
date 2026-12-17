@@ -212,6 +212,31 @@
         </div>
       </form>
     </div>
+    <dialog id="route-review" aria-labelledby="review-title" aria-describedby="review-notice">
+      <form method="dialog">
+        <div class="review-body">
+          <p id="review-demo" data-copy="preview" hidden></p>
+          <h2 id="review-title" data-copy="reviewTitle"></h2>
+          <div class="review-notice">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01"/></svg>
+            <div>
+              <p id="review-notice" data-copy="routingRisk"></p>
+              <p id="review-export" data-copy="gridTied" hidden></p>
+            </div>
+          </div>
+          <div class="review-columns">
+            <span data-copy="previousValue"></span>
+            <span data-copy="nextValue"></span>
+          </div>
+          <dl id="review-values"></dl>
+          <p id="review-delay" data-copy="reviewDelay"></p>
+        </div>
+        <div class="review-actions">
+          <button type="submit" class="secondary" value="cancel" data-copy="keepEditing" autofocus></button>
+          <button type="submit" class="primary" value="apply" data-copy="confirmSave"></button>
+        </div>
+      </form>
+    </dialog>
   </section>
 </main>
 <script src="app.js?v=20261217-management"></script>

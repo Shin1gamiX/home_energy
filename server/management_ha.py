@@ -46,7 +46,8 @@ WRITE_LIMITS = {
     'maxCharge': (10, 160), 'maxAC': (10, 100),
 }
 CURRENT_LIMITS = ('maxCharge', 'maxAC')
-ALWAYS_CONFIRM = {'cutoff', *CURRENT_LIMITS}
+RUNNING_CONFIRM = frozenset({'output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge'})
+ALWAYS_CONFIRM = {'cutoff', *CURRENT_LIMITS, *RUNNING_CONFIRM}
 CHOICES = {
     'output': ('PV-Utility-Battery', 'PV-Battery-Utility', 'PV-Utility-Battery (Grid-Tied PV)'),
     'charge': ('PV Priority', 'PV and Utility', 'PV Only', 'PV Priority With Load Reserve'),
@@ -210,12 +211,27 @@ def policy(key, attrs, guards, mode):
             or attrs.get('reboot_required') is not False or attrs.get('reasons') != []
             or not supported_controls(key, attrs)):
         return 'policy'
+    return operating_restriction(key, attrs, guards, mode)
+
+
+def operating_restriction(key, attrs, guards, mode):
+    """Keep unknown operating states and warnings outside the confirmation exception."""
     if guards['charging_active'] and (key == 'charge' or key in CURRENT_LIMITS):
         return 'charging'
-    if ((key == 'cutoff' or attrs.get('unsafe_while_running') is not False)
-            and mode.casefold() not in ('standby', 'stand-by')):
-        return 'running'
-    if attrs.get('warnings') != []:
+    unsafe = attrs.get('unsafe_while_running')
+    warnings = attrs.get('warnings')
+    if key in RUNNING_CONFIRM and type(unsafe) is not bool:
+        return 'policy'
+    if mode.casefold() not in ('standby', 'stand-by'):
+        if key in RUNNING_CONFIRM:
+            if mode not in ('Mains', 'Off-Grid'):
+                return 'policy'
+            # Only EyeBond's single mode-specific advisory can be acknowledged.
+            if unsafe and warnings == [f"Changing this setting while inverter mode is '{mode}' may be unsafe."]:
+                return None
+        elif key == 'cutoff' or unsafe is not False:
+            return 'running'
+    if warnings != []:
         return 'policy'
     return None
 

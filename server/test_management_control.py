@@ -90,10 +90,50 @@ class ManagementTest(unittest.TestCase):
 
     def test_policy_blocks_entire_batch_before_any_action(self):
         self.ha.states[MODE]['state'] = 'Mains'
+        self.ha.states[entity('output')]['attributes'].update(
+            blocked_by_inverter=True,
+            warnings=["Changing this setting while inverter mode is 'Mains' may be unsafe."])
         status, result = self.save({'buzzer': 'Beeps Off', 'output': 'PV-Battery-Utility'})
         self.assertEqual((status, result['error']), (409, 'policy'))
-        self.assertEqual(result['blocked']['output'], 'running')
+        self.assertEqual(result['blocked']['output'], 'policy')
+        self.assertEqual(self.app.remaining(), 0)
         self.assertEqual(self.ha.sent, [])
+
+    def test_running_edits_require_confirmation_even_if_integration_does_not(self):
+        self.ha.states[MODE]['state'] = 'Off-Grid'
+        self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'on'
+        draft = {'grid': 40, 'return': 50, 'output': 'PV-Battery-Utility',
+                 'auxiliaryOutput': 'SBU', 'auxiliaryCharge': 'OSO'}
+        for key in draft:
+            self.ha.states[entity(key)]['attributes'].update(
+                requires_confirm=False,
+                warnings=["Changing this setting while inverter mode is 'Off-Grid' may be unsafe."])
+        draft.update(outputEnd='05:00', chargeEnd='07:00')
+        for omitted in draft:
+            confirmed = [k for k in draft if k != omitted]
+            self.assertEqual(self.save(draft, confirmed=confirmed)[0], 400)
+        self.assertEqual(self.ha.sent, [])
+        self.assertEqual(self.app.remaining(), 0)
+        status, result = self.save(draft)
+        self.assertEqual((status, result['remaining']), (200, 60))
+        self.assertCountEqual(self.ha.sent, draft)
+        self.assertEqual(result['values']['cutoff'], 10)
+
+    def test_new_warning_during_confirmed_batch_stops_remaining_writes(self):
+        self.ha.states[MODE]['state'] = 'Mains'
+        self.ha.states[entity('grid')]['attributes']['warnings'] = [
+            "Changing this setting while inverter mode is 'Mains' may be unsafe."]
+        apply = self.ha.apply_one
+
+        def extra_warning(key, value, deadline):
+            apply(key, value, deadline)
+            self.ha.states[entity('grid')]['attributes']['warnings'].append('New warning')
+
+        self.ha.apply_one = extra_warning
+        status, result = self.save({'return': 50, 'grid': 40})
+        self.assertEqual((status, result['error'], result['remaining']), (409, 'partial', 60))
+        self.assertEqual(result['applied'], ['return'])
+        self.assertEqual(self.ha.sent, ['return'])
 
     def test_offline_after_login_no_writes_or_cooldown(self):
         self.ha.online = False
@@ -118,12 +158,15 @@ class ManagementTest(unittest.TestCase):
     def test_live_charging_or_running_blocks_whole_batch(self):
         self.ha.states[MODE]['state'] = 'Mains'
         self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'on'
-        for key, value in (('maxCharge', 160), ('maxAC', 100), ('cutoff', 20)):
+        for key, value in (('charge', 'PV Only'), ('maxCharge', 160), ('maxAC', 100), ('cutoff', 20)):
             status, result = self.save({'backlight': False, key: value})
             self.assertEqual((status, result['error']), (409, 'policy'))
             self.assertEqual(result['blocked'][key], 'running' if key == 'cutoff' else 'charging')
         self.assertEqual(self.app.remaining(), 0)
         self.assertEqual(self.ha.sent, [])
+        self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'off'
+        self.assertEqual(self.save({'charge': 'PV Only', 'maxCharge': 120, 'maxAC': 50})[0], 200)
+        self.assertEqual(self.ha.sent, ['maxCharge', 'maxAC', 'charge'])
 
     def test_protected_and_out_of_bound_fields_never_dispatch(self):
         for key, value in [('batteryType', 'Li4'), ('inputMode', 'APL'), ('restartOverload', False),

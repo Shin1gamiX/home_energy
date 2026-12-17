@@ -5,6 +5,8 @@
   const t = window.managementText;
   const login = byId('login');
   const settings = byId('settings');
+  const review = byId('route-review');
+  const routing = new Set(['output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge']);
   const fields = [...byId('panels').querySelectorAll('select, input')];
   const categories = [...byId('categories').querySelectorAll('button')];
   const steps = [...settings.querySelectorAll('button[data-step]')];
@@ -105,6 +107,8 @@
   }
 
   function showLogin(error = '') {
+    if (review.open) review.close('cancel');
+    byId('review-values').replaceChildren();
     generation++;
     session = null;
     saved = false;
@@ -150,6 +154,7 @@
     const values = result.values ?? session?.values;
     const revision = result.values ? result.revision : session?.revision;
     session = {values, revision, connected, writable, blocked: result.blocked ?? {}, confirm: result.confirm ?? []};
+    if (demo) session.previewBlocks = result.previewBlocks;
     expires = Date.now() + result.idleRemaining * 1000;
     if (Number.isFinite(result.remaining)) unlock = Date.now() + result.remaining * 1000;
     if (result.values && (firstReading || changed || !keepDraft || result.error === 'partial')) {
@@ -323,7 +328,10 @@
       const label = select.selectedOptions[0]?.textContent ?? '—';
       if (caption.textContent !== label) caption.textContent = label;
     }
-    if (demo) scenario.disabled = busy;
+    if (demo) {
+      scenario.disabled = busy;
+      session.blocked = session.previewBlocks[scenario.value];
+    }
     const mode = !session.connected ? 'offline' : demo ? scenario.value : 'online';
     byId('connection').dataset.mode = mode;
     byId('connection').querySelector('span').textContent = t(mode);
@@ -351,6 +359,7 @@
     track.style.setProperty('--high', values.return + '%');
     const restricted = blockedEdits(edits).length > 0;
     byId('save').disabled = locked || !dirty || Boolean(invalid) || restricted || requiresReview();
+    if (review.open && byId('save').disabled) review.close('cancel');
     byId('save').textContent = t(saving ? 'saving' : 'save');
     byId('cancel').disabled = !dirty || busy || reconnecting || warning === 'unknown';
     const status = byId('status');
@@ -473,30 +482,60 @@
     edited();
   });
 
+  function reviewRouting(edits, exporting) {
+    const list = byId('review-values');
+    list.replaceChildren();
+    for (const [key, value] of Object.entries(edits)) {
+      const label = document.createElement('dt');
+      label.textContent = t(key);
+      const pair = document.createElement('dd');
+      const before = document.createElement('span');
+      const arrow = document.createElement('span');
+      const after = document.createElement('strong');
+      before.textContent = formatted(key, session.values[key]);
+      after.textContent = formatted(key, value);
+      arrow.textContent = '→';
+      arrow.setAttribute('aria-hidden', 'true');
+      pair.append(before, arrow, after);
+      list.append(label, pair);
+    }
+    byId('review-demo').hidden = !demo;
+    byId('review-export').hidden = !exporting;
+    review.returnValue = 'cancel';
+    return new Promise(resolve => {
+      review.addEventListener('close', () => {
+        list.replaceChildren();
+        resolve(review.returnValue === 'apply');
+      }, {once: true});
+      review.showModal();
+      review.querySelector('.review-body').scrollTop = 0;
+    });
+  }
+
   function confirmChanges(edits, sensitive) {
     const names = Object.keys(edits);
+    const exporting = edits.output === 'PV-Utility-Battery (Grid-Tied PV)' || edits.auxiliaryOutput === 'SUF';
+    if (names.some(name => routing.has(name))) return reviewRouting(edits, exporting);
     const lines = names.map(name => t(name) + ' · ' + formatted(name, session.values[name])
       + ' → ' + formatted(name, edits[name]));
-    const prompts = [t('confirmChanges'), lines.join('\n')];
+    const prompts = [t(demo ? 'demoConfirm' : 'confirmChanges'), lines.join('\n')];
     if (sensitive.length) prompts.push(t('confirmSensitive') + ' · ' + sensitive.map(t).join(', '));
-    if (edits.output === 'PV-Utility-Battery (Grid-Tied PV)' || edits.auxiliaryOutput === 'SUF') {
-      prompts.push(t('gridTied'));
-    }
     return window.confirm(prompts.join('\n\n'));
   }
 
   settings.addEventListener('submit', async event => {
     event.preventDefault();
-    if (!session || blocked() || byId('save').disabled) return;
+    if (!session || blocked() || byId('save').disabled || review.open) return;
     const payload = {revision: session.revision, changes: changes()};
     if (!Object.keys(payload.changes).length || validate({...session.values, ...payload.changes})
         || blockedEdits(payload.changes).length || requiresReview()) return render();
     if (demo) payload.scenario = scenario.value;
-    else {
-      const sensitive = Object.keys(payload.changes).filter(name => session.confirm.includes(name));
-      if (!confirmChanges(payload.changes, sensitive)) return;
-      payload.confirmed = sensitive;
-    }
+    const sensitive = Object.keys(payload.changes).filter(name => session.confirm.includes(name));
+    if (!await confirmChanges(payload.changes, sensitive)) return;
+    // The session or inverter state can change while the review is open.
+    if (!session || blocked() || byId('save').disabled || session.revision !== payload.revision
+        || Date.now() >= expires || blockedEdits(payload.changes).length || requiresReview()) return render();
+    payload.confirmed = sensitive;
     generation++;
     saving = busy = true;
     warning = '';

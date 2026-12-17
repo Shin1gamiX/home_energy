@@ -303,6 +303,62 @@ body.management-page {
 .management-page .feedback { font-size: 14px; font-weight: 500; color: var(--theme-danger); margin-bottom: 12px; white-space: pre-line; max-height: 22vh; overflow-y: auto; }
 .management-page .feedback button { margin-left: 6px; text-decoration: underline; }
 
+/* Keep the action buttons visible when reviewing a long or translated draft. */
+#route-review {
+  --inset: clamp(16px, 4vw, 26px);
+  width: min(510px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  background: var(--theme-surface);
+  color: var(--theme-text);
+  border: var(--edge);
+  border-radius: 20px;
+  box-shadow: 0 24px 80px #06191550;
+}
+#route-review::backdrop { background: #041d1999; backdrop-filter: blur(3px); }
+#route-review form { display: flex; flex-direction: column; max-height: calc(100dvh - 28px); }
+#route-review .review-body { padding: var(--inset); overflow-y: auto; overscroll-behavior: contain; }
+#route-review #review-demo { font-size: 13px; font-weight: 600; color: var(--theme-accent); margin-bottom: 6px; }
+#route-review .review-notice {
+  display: flex;
+  gap: 10px;
+  padding: 14px;
+  margin: 18px 0;
+  background: color-mix(in srgb, var(--theme-solar) 11%, var(--theme-surface));
+  border-radius: 12px;
+  font-size: 14px;
+}
+#route-review .review-notice .glyph { color: color-mix(in srgb, var(--theme-solar) 80%, var(--theme-text)); }
+#route-review .review-notice p { color: inherit; }
+#route-review #review-export { margin-top: 8px; font-weight: 600; }
+#route-review .review-columns, #review-values dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  color: var(--theme-muted);
+  font-variant-numeric: tabular-nums;
+}
+#route-review .review-columns { font-size: 13px; font-weight: 500; padding-bottom: 6px; }
+#route-review .review-columns span:last-child, #review-values strong { grid-column: 3; text-align: right; }
+#review-values dt { padding-top: 12px; border-top: var(--edge); font-size: 14px; font-weight: 600; }
+#review-values dd { margin-top: 4px; padding-bottom: 12px; }
+#review-values dd span:nth-child(2) { font-size: 19px; text-align: center; }
+#review-values strong { color: var(--theme-accent); font-weight: 650; }
+#route-review #review-delay { font-size: 13px; padding-top: 12px; border-top: var(--edge); }
+#route-review .review-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+  padding: 16px var(--inset);
+  border-top: var(--edge);
+}
+@media (max-width: 470px) {
+  #route-review .review-actions { flex-direction: column-reverse; gap: 8px; }
+}
+
 @media (max-width: 940px) {
   .management-page .workspace { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .management-page #categories { grid-template-columns: 1fr 1fr 1fr 1fr; }

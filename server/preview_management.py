@@ -12,8 +12,9 @@ from threading import Lock
 import time
 from urllib.parse import urlsplit
 
-# Share validation and safe ordering only. No HA connection is created by the preview.
-from management_ha import CHOICES as OPTIONS, CONTROLS, plan
+# Share validation and operating rules. The preview never creates an HA connection.
+from management_ha import (ALWAYS_CONFIRM, CHOICES as OPTIONS, CONTROLS, RUNNING_CONFIRM,
+                           operating_restriction, plan)
 from preview_connection import energy
 from preview_history import (ATHENS, CACHEABLE_ASSETS, combine_days, preview_body, preview_days,
                              preview_reports, preview_summary, preview_trends)
@@ -39,7 +40,9 @@ DEMO_SIMULATION = """
         <div class="simulation">
           <label for="scenario" data-copy="simulate"></label>
           <select id="scenario">
-            <option value="online" data-copy="online"></option>
+            <option value="online" data-copy="notCharging"></option>
+            <option value="charging" data-copy="charging"></option>
+            <option value="standby" data-copy="standby"></option>
             <option value="offline" data-copy="offline"></option>
             <option value="partial" data-copy="partial"></option>
           </select>
@@ -60,6 +63,28 @@ PROTECTED = {
 }
 
 
+def simulated_blocks(scenario):
+    mode = 'Standby' if scenario == 'standby' else 'Mains'
+    guards = {'charging_active': scenario == 'charging'}
+    blocked = {}
+    for key in CONTROLS:
+        unsafe = key in RUNNING_CONFIRM or key == 'cutoff'
+        warnings = []
+        if unsafe and mode == 'Mains':
+            warnings.append("Changing this setting while inverter mode is 'Mains' may be unsafe.")
+        if guards['charging_active'] and key in ('charge', 'maxAC', 'maxCharge'):
+            warnings.append('Stop active battery charging before changing this setting.')
+        attrs = dict(unsafe_while_running=unsafe, warnings=warnings)
+        reason = operating_restriction(key, attrs, guards, mode)
+        if reason:
+            blocked[key] = reason
+    return blocked
+
+
+SCENARIOS = {key: simulated_blocks(key)
+             for key in ('online', 'charging', 'standby', 'offline', 'partial')}
+
+
 class Demo:
     """One simulated inverter, shared by every session on this server."""
 
@@ -78,6 +103,7 @@ class Demo:
 
             def snapshot():
                 return dict(authenticated=True, values=self.values.copy(), revision=self.revision,
+                            previewBlocks=SCENARIOS, confirm=sorted(ALWAYS_CONFIRM),
                             remaining=max(0, math.ceil(self.unlock - now)),
                             idleRemaining=math.ceil(self.sessions[token] - now))
 
@@ -101,9 +127,9 @@ class Demo:
                 self.sessions[token] = now + IDLE
             if action in ('session', 'activity'):
                 return 200, snapshot(), None
-            if (action != 'save' or set(body) != {'changes', 'revision', 'scenario'}
+            if (action != 'save' or set(body) != {'changes', 'revision', 'scenario', 'confirmed'}
                     or type(body['revision']) is not int
-                    or body['scenario'] not in ('online', 'offline', 'partial')):
+                    or not isinstance(body['scenario'], str) or body['scenario'] not in SCENARIOS):
                 return 400, {'error': 'invalid'}, None
             if self.unlock > now:
                 return 429, dict(error='cooldown', **snapshot()), None
@@ -116,6 +142,12 @@ class Demo:
                 return 400, {'error': 'invalid'}, None
             if body['scenario'] == 'offline':
                 return 503, {'error': 'offline'}, None
+            if any(key in SCENARIOS[body['scenario']] for key in order):
+                return 409, dict(error='policy', **snapshot()), None
+            confirmed = body['confirmed']
+            if (not isinstance(confirmed, list) or not all(isinstance(k, str) for k in confirmed)
+                    or sorted(confirmed) != sorted(ALWAYS_CONFIRM.intersection(order))):
+                return 400, {'error': 'invalid'}, None
             partial = body['scenario'] == 'partial'
             if partial:
                 changes = {order[0]: changes[order[0]]} if len(order) >= 2 else {}
