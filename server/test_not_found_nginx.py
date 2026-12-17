@@ -1,10 +1,11 @@
-"""Exercise the shipped 404 block with isolated, loopback-only Nginx.
+"""Exercise the shipped headers and 404 block with isolated, loopback-only Nginx.
 
 No production configuration, credentials, telemetry or device actions are used.
 """
 
 import http.client
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -14,24 +15,18 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+EXAMPLE = (ROOT / "deploy/nginx.conf.example").read_text(encoding="utf-8")
 NGINX = shutil.which("nginx")
 if not NGINX and pathlib.Path("/usr/sbin/nginx").is_file():
     NGINX = "/usr/sbin/nginx"
 
 
 def not_found_block():
-    source = (ROOT / "deploy/nginx.conf.example").read_text(encoding="utf-8")
     start = "    # BEGIN Home Energy not found"
     end = "    # END Home Energy not found"
-    if source.count(start) != 1 or source.count(end) != 1:
+    if EXAMPLE.count(start) != 1 or EXAMPLE.count(end) != 1:
         raise AssertionError("Expected exactly one authoritative 404 block")
-    return source[source.index(start):source.index(end) + len(end)]
-
-
-def cache_map():
-    source = (ROOT / 'deploy/nginx.conf.example').read_text(encoding='utf-8')
-    start = source.index('map ')
-    return source[start:source.index('\n}', start) + 2]
+    return EXAMPLE[EXAMPLE.index(start):EXAMPLE.index(end) + len(end)]
 
 
 @unittest.skipUnless(NGINX, "An existing Nginx installation is required")
@@ -43,6 +38,8 @@ class NotFoundNginxTests(unittest.TestCase):
         cls.directory = pathlib.Path(cls.temp.name)
         public = cls.directory / "public"
         public.mkdir()
+        for name in ("index.html", "history.html", "management.html"):
+            (public / name).write_bytes(b"<!doctype html><title>Local test</title>")
         for name in ("404.html", "404.css", "404.js", "styles.css", "history-cache.js", "interface.css"):
             shutil.copyfile(ROOT / name, public / name)
         (public / 'assets').mkdir()
@@ -53,24 +50,26 @@ class NotFoundNginxTests(unittest.TestCase):
             cls.port = probe.getsockname()[1]
         cls.access_log = cls.directory / "access.log"
         configuration = cls.directory / "nginx.conf"
+        maps = EXAMPLE[:EXAMPLE.index('\nserver {')]
+        headers = '\n'.join(line for line in EXAMPLE.splitlines() if line.startswith('    add_header '))
         configuration.write_text(
             'daemon off;\nmaster_process off;\n'
-            f'pid "{cls.directory / "nginx.pid"}";\n'
-            f'error_log "{cls.directory / "error.log"}" notice;\n'
+            f'pid "{cls.directory.as_posix()}/nginx.pid";\n'
+            f'error_log "{cls.directory.as_posix()}/error.log" notice;\n'
             'events { worker_connections 32; }\nhttp {\n'
             'types { text/html html; text/css css; application/javascript js; image/webp webp; }\n'
-            + cache_map() + '\n'
-            f'access_log "{cls.access_log}";\n'
+            + maps + '\n'
+            f'access_log "{cls.access_log.as_posix()}";\n'
             'server {\n'
-            f'listen 127.0.0.1:{cls.port};\nroot "{public}";\n'
+            f'listen 127.0.0.1:{cls.port};\nroot "{public.as_posix()}";\n'
             'server_tokens off;\n'
-            'add_header X-Content-Type-Options nosniff always;\n'
-            'add_header Cache-Control $homeenergy_cache_control always;\n'
-            'add_header Content-Security-Policy "default-src \'self\'; '
-            'script-src \'self\'; object-src \'none\'; base-uri \'none\'" always;\n'
+            + headers + '\n'
             + not_found_block() + '\n'
-            'location = / { return 200 "overview fixture"; }\n'
-            'location = /history.html { return 200 "history fixture"; }\n'
+            'location = / { try_files /index.html =404; }\n'
+            'location = /index.html { try_files $uri =404; }\n'
+            'location = /history.html { try_files $uri =404; }\n'
+            'location = /management.html { try_files $uri =404; }\n'
+            'location = /api/energy { default_type application/json; return 200 "{}"; }\n'
             'location = /styles.css { try_files $uri =404; }\n'
             'location = /history-cache.js { try_files $uri =404; }\n'
             'location = /interface.css { try_files $uri =404; }\n'
@@ -114,9 +113,64 @@ class NotFoundNginxTests(unittest.TestCase):
         try:
             connection.request(method, path, headers=headers or {})
             response = connection.getresponse()
-            return response.status, dict(response.getheaders()), response.read()
+            return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_only_gr_html_receives_a_fresh_server_nonce(self):
+        nonces = set()
+        forged = 'f' * 32
+        for path in ('/', '/index.html', '/history.html?v=1', '/management.html'):
+            status, reference, original = self.request(path, headers={'Host': 'home.shin1gamix.com'})
+            self.assertEqual(status, 200)
+            policy = reference['Content-Security-Policy']
+            self.assertIn("script-src 'self';", policy)
+            for _ in range(2):
+                status, headers, body = self.request(path, headers={
+                    'Host': 'home.shin1gamix.gr', 'X-Request-ID': forged,
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(body, original)
+                self.assertIn('no-store', headers['Cache-Control'])
+                csp = headers['Content-Security-Policy']
+                matches = re.findall(r"'nonce-([a-f0-9]{32})'", csp)
+                self.assertEqual(len(matches), 1, path)
+                nonce = matches[0]
+                self.assertNotEqual(nonce, forged)
+                self.assertNotIn(nonce, nonces)
+                nonces.add(nonce)
+                expected = policy.replace("script-src 'self';", f"script-src 'self' 'nonce-{nonce}';")
+                self.assertEqual(csp, expected)
+
+    def test_gr_range_and_conditional_responses_keep_the_original_policy(self):
+        gr = {'Host': 'home.shin1gamix.gr'}
+        for path in ('/', '/index.html', '/history.html', '/management.html'):
+            _, reference, _ = self.request(path, headers={'Host': 'home.shin1gamix.com'})
+            _, original, _ = self.request(path, headers=gr)
+            for extra, expected in (
+                ({'Range': 'bytes=0-6'}, 206),
+                ({'Range': 'bytes=99999999-'}, 416),
+                ({'Range': 'bytes=0-6', 'If-Range': original['ETag']}, 206),
+                ({'Range': 'bytes=0-6', 'If-Range': '"changed"'}, 200),
+                ({'If-None-Match': original['ETag']}, 304),
+                ({'If-Modified-Since': original['Last-Modified']}, 304),
+                ({'If-Match': '"changed"'}, 412),
+            ):
+                with self.subTest(path=path, extra=extra):
+                    status, headers, _ = self.request(path, headers={**gr, **extra})
+                    self.assertEqual(status, expected)
+                    # Nginx can emit headers twice when a range results in 416.
+                    policies = headers.get_all('Content-Security-Policy', [])
+                    self.assertEqual(set(policies), {reference['Content-Security-Policy']})
+                    if expected != 416:
+                        self.assertEqual(len(policies), 1)
+                    self.assertIn('no-store', headers['Cache-Control'])
+
+    def test_gr_assets_errors_and_api_never_receive_a_nonce(self):
+        for path, expected in (('/styles.css?v=1', 200), ('/api/energy', 200), ('/missing', 404)):
+            status, headers, _ = self.request(path, headers={'Host': 'home.shin1gamix.gr'})
+            self.assertEqual(status, expected)
+            self.assertNotIn('nonce-', headers['Content-Security-Policy'])
 
     def test_missing_nested_and_private_paths_keep_real_404(self):
         for path in ("/missing-page", "/nested/missing/page?secret-probe=not-reflected",

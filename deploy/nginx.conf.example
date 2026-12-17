@@ -6,6 +6,16 @@ map "$status:$uri:$arg_v" $homeenergy_cache_control {
     "~^(200|304):/(styles\.css|app\.js|theme\.js|theme\.css|history\.js|history-cache\.js|history-calendar\.js|history\.css|404\.css|404\.js|power-history\.js|power-history\.css|insights\.js|insights\.css|interface\.css|trends\.js|trends-data\.js|trends\.css|assets/solar-home\.webp|themes/theme-loader\.js|themes/schedule\.js|themes/christmas/theme\.css|themes/christmas/theme\.js):[A-Za-z0-9_-]+$" "public, max-age=31536000, immutable";
 }
 
+# Cloudflare JavaScript Detections copies this CSP nonce to its own inline
+# script. Use the server-generated ID, never a request header or a fixed value.
+# Keep the script policy identical elsewhere, including errors and JSON.
+# The range filter can turn a 200 into 206 or 416 after header evaluation.
+# Require an empty Range field even when If-Range would return the full page.
+map "$host:$status:$uri:$sent_http_content_type:$http_range" $homeenergy_script_nonce {
+    default "";
+    "~^home[.]shin1gamix[.]gr:200:/(?:index[.]html|history[.]html|management[.]html)?:text/html(?:;[^:]*)?:$" " 'nonce-$request_id'";
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -27,7 +37,7 @@ server {
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy no-referrer always;
     add_header X-Frame-Options DENY always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'$homeenergy_script_nonce; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" always;
     add_header Cache-Control $homeenergy_cache_control always;
 
     # BEGIN Home Energy not found
