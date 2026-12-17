@@ -8,6 +8,7 @@ const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 const source = app.slice(app.indexOf('// Shared localization'), app.indexOf("if (document.querySelector('.energy-scene'))"));
 assert.ok(source.startsWith('// Shared localization') && source.includes('return { t,'));
 
+const titles = { overview: 'Home · Energy', history: 'Energy history · Home', management: 'Management · Home Energy' };
 function fixture({ saved = null, blockedRead = false, blockedWrite = false, page = 'overview' } = {}) {
   const nodes = [];
   const writes = [];
@@ -38,10 +39,12 @@ function fixture({ saved = null, blockedRead = false, blockedWrite = false, page
   nav.setAttribute('aria-label', 'Main navigation');
   const link = new Element('a');
   link.dataset.i18n = 'Overview';
+  const management = new Element('span');
+  management.dataset.i18n = 'Management';
   const averaging = new Element('select');
   averaging.id = 'averaging';
   averaging.value = '1';
-  const originalTitle = page === 'overview' ? 'Home · Energy' : 'Energy history · Home';
+  const originalTitle = titles[page];
   const document = {
     documentElement: { lang: 'en' }, title: originalTitle, activeElement: null, listeners: {},
     createElement: tag => new Element(tag),
@@ -57,7 +60,7 @@ function fixture({ saved = null, blockedRead = false, blockedWrite = false, page
     querySelectorAll(selector) {
       if (selector === '.intro h1') return [heading];
       if (selector === '[aria-label], [title]') return [nav];
-      if (selector === '[data-i18n]') return [link];
+      if (selector === '[data-i18n]') return [link, management];
       return [];
     },
     addEventListener(name, handler) { this.listeners[name] = handler; }
@@ -96,7 +99,7 @@ function fixture({ saved = null, blockedRead = false, blockedWrite = false, page
   assert.deepEqual(options.map(node => node.attributes.role), Array(3).fill('menuitemradio'));
   assert.deepEqual(options.map(node => node.tabIndex), [-1, -1, -1]);
   return {
-    document, trigger, menu, control, options, writes, events, heading, link, nav,
+    document, trigger, menu, control, options, writes, events, heading, link, management, nav,
     i18n: context.window.energyI18n,
     select(language) { options.find(option => option.dataset.language === language).listeners.click(); },
     key(element, key, extra = {}) {
@@ -121,17 +124,18 @@ function assertLanguage(f, language) {
   assert.equal(f.menu.attributes['aria-label'], label);
   assert.equal(f.heading.childNodes[0].textContent, heading);
   assert.equal(f.link.textContent, overview);
+  assert.equal(f.management.textContent, { en: 'Management', ru: 'Управление', el: 'Διαχείριση' }[language]);
   assert.equal(f.nav.attributes['aria-label'], nav);
   assert.equal(f.i18n.locale, locale);
   assert.deepEqual(f.options.map(option => option.attributes['aria-checked']), f.options.map(option => String(option.dataset.language === language)));
 }
 
-for (const page of ['overview', 'history']) {
+for (const [page, title] of Object.entries(titles)) {
   for (const saved of ['en', 'ru', 'el']) {
     const f = fixture({ page, saved });
     assertLanguage(f, saved);
-    const title = page === 'overview' ? 'Home · Energy' : 'Energy history · Home';
     assert.equal(f.document.title, f.i18n.t(title));
+    if (page === 'management') assert.equal(f.document.title, `${f.management.textContent} · Home Energy`);
     assert.equal(f.i18n.t('Try again'), { en: 'Try again', ru: 'Повторить', el: 'Δοκιμή ξανά' }[saved]);
     assert.deepEqual(f.writes, []);
     assert.deepEqual(f.events, []);
@@ -190,4 +194,4 @@ assertClosed();
 keyboard.trigger.listeners.click();
 keyboard.control.listeners.focusout({ relatedTarget: null });
 assertClosed();
-console.log('Shared language picker: both pages, all locales, safe storage, event compatibility, keyboard and dismissal checks passed.');
+console.log('Shared language picker: all three pages, all locales, safe storage, event compatibility, keyboard and dismissal checks passed.');

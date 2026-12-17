@@ -1,0 +1,364 @@
+/* Management shares the dashboard palette and navigation. */
+body.management-page {
+  --edge: 1px solid var(--theme-border);
+  --control: color-mix(in srgb, var(--theme-text) 26%, var(--theme-surface));
+  background: var(--theme-page);
+  color: var(--theme-text);
+}
+.management-page [hidden] { display: none !important; }
+.management-page :is(.entry, .editor) {
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.management-page :is(.entry, .editor) :is(h1, h2, h3, p, dl, dd) { margin: 0; }
+.management-page :is(.entry, .editor) h1 {
+  font-size: clamp(29px, 3vw, 39px);
+  letter-spacing: -.045em;
+  line-height: 1.15;
+}
+.management-page :is(.entry, .editor) h2 { font-size: 24px; letter-spacing: -.035em; line-height: 1.2; }
+.management-page :is(.entry, .editor) p { color: var(--theme-muted); }
+.management-page :is(.entry, .editor) :is(input, button, select) {
+  min-width: 0;
+  min-height: 44px;
+  font: inherit;
+  color: var(--theme-text);
+  margin: 0;
+  border: 1px solid var(--control);
+  background: var(--theme-surface);
+  border-radius: 9px;
+  padding: 9px 13px;
+  transition: background-color .15s, border-color .15s;
+}
+.management-page :is(.entry, .editor) :is(input, select) { width: 100%; font-size: 16px; }
+.management-page :is(.entry, .editor) :is(button, select):enabled { cursor: pointer; }
+.management-page :is(.entry, .editor) :is(input, button, select):disabled { cursor: default; opacity: .58; }
+.management-page :is(.entry, .editor) :is(button, select, input):focus-visible {
+  outline: 3px solid var(--theme-focus);
+  outline-offset: 3px;
+}
+.management-page :is(.entry, .editor) input[aria-invalid=true] { outline: 2px solid var(--theme-danger); }
+.management-page :is(.entry, .editor) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.management-page :is(.entry, .editor) button:hover:enabled { background: var(--theme-hover); }
+.management-page :is(.entry, .editor) button.primary {
+  background: var(--theme-accent);
+  color: var(--theme-on-accent);
+  border-color: transparent;
+}
+.management-page :is(.entry, .editor) button.primary:enabled:hover {
+  background: color-mix(in srgb, var(--theme-accent) 87%, var(--theme-text));
+  color: var(--theme-on-accent);
+}
+.management-page :is(.entry, .editor) button:disabled { opacity: 1; background: var(--theme-elevated); color: var(--theme-muted); border-color: transparent; }
+.management-page :is(.entry, .editor) button.text-action {
+  font-size: 14px;
+  color: var(--theme-accent);
+  background: none;
+  border: 0;
+}
+.management-page .glyph { flex: none; width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.management-page .opening { text-align: center; padding: 64px; }
+
+/* Owner access */
+.management-page .entry {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  max-width: 948px;
+  margin: clamp(28px, 7vh, 90px) auto;
+  border: var(--edge);
+  background: var(--theme-surface);
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 15px 44px #123e2e08;
+}
+.management-page .art {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(28px, 4vw, 54px) clamp(24px, 3vw, 44px) 0;
+  min-width: 0;
+  background: radial-gradient(ellipse at 45% 80%, #b3dbc8, transparent 62%), #e3f0e9;
+}
+:root[data-theme=dark] .management-page .art {
+  background: radial-gradient(ellipse at 45% 80%, #375749, transparent 62%), #1b352f;
+}
+.management-page .art p, .management-page .editor-title p { margin-top: 9px; font-size: 16px; }
+.management-page .art-scene { flex: 1; margin: 8px -6% 18px; position: relative; }
+.management-page .art-scene img { position: absolute; width: 100%; height: 100%; object-fit: contain; inset: 0; }
+.management-page .access { min-width: 0; padding: clamp(24px, 4vw, 50px); }
+.management-page .access h2 { font-size: 28px; }
+.management-page .demo-hint { margin-top: 12px; font-size: 14px; }
+.management-page #fill { margin: 0 -8px; padding: 6px 8px; text-decoration: underline; text-underline-offset: 4px; text-align: left; }
+.management-page .access label { display: block; font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+.management-page .password { position: relative; }
+.management-page #password { padding-right: 50px; }
+.management-page #reveal { position: absolute; inset: 1px 1px 1px auto; width: 44px; border: 0; background: transparent; color: var(--theme-muted); }
+.management-page #reveal[aria-pressed=false] .slash { display: none; }
+.management-page #code { letter-spacing: .3em; font-variant-numeric: tabular-nums; }
+.management-page .invalid { color: var(--theme-danger); margin-top: 12px; font-size: 14px; }
+.management-page #submit-login { margin-top: 26px; width: 100%; min-height: 48px; }
+
+/* Settings navigation */
+.management-page .editor { max-width: 1120px; margin: 36px auto 16px; }
+.management-page .editor-title, .management-page .panel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+.management-page .editor-title { margin-bottom: 30px; }
+.management-page #no-data {
+  border: var(--edge);
+  background: var(--theme-surface);
+  border-radius: 18px;
+  padding: clamp(20px, 3vw, 34px);
+}
+.management-page #no-data p { color: var(--theme-danger); margin-bottom: 15px; }
+.management-page .workspace { display: grid; grid-template-columns: minmax(230px, 24%) 1fr; gap: clamp(22px, 3vw, 42px); align-items: start; }
+.management-page .sections, .management-page #settings { min-width: 0; }
+.management-page #refresh { margin-top: 12px; }
+#categories { display: grid; gap: 5px; }
+.management-page #categories button {
+  justify-content: flex-start;
+  min-height: 52px;
+  gap: 12px;
+  background: transparent;
+  color: var(--theme-muted);
+  border-color: transparent;
+  text-align: left;
+}
+.management-page #categories button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--theme-accent) 12%, var(--theme-page));
+  color: var(--theme-accent);
+}
+#categories .edited::after { content: ''; margin-left: auto; width: 7px; height: 7px; flex: none; background: var(--theme-accent); border-radius: 50%; }
+.management-page .simulation { border-top: var(--edge); margin-top: 22px; padding: 22px 4px 0; }
+.management-page .simulation label { display: block; font-size: 14px; color: var(--theme-muted); margin-bottom: 8px; }
+.management-page .picker { position: relative; min-width: 0; }
+.management-page .picker span {
+  display: flex;
+  align-items: center;
+  padding: 9px 34px 9px 12px;
+  border: 1px solid var(--control);
+  border-radius: 9px;
+  background: var(--theme-surface);
+  line-height: 1.4;
+  min-height: 44px;
+  font-weight: 400;
+}
+.management-page .picker span::after {
+  content: '';
+  position: absolute;
+  right: 15px;
+  top: calc(50% - 6px);
+  width: 7px;
+  height: 7px;
+  border-right: 1.7px solid;
+  border-bottom: 1.7px solid;
+  transform: rotate(45deg);
+}
+.management-page .picker select {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  z-index: 1;
+}
+.management-page .picker select:disabled { opacity: 0; }
+.management-page .picker select:disabled + span { opacity: .65; }
+.management-page .picker select:focus-visible + span { outline: 3px solid var(--theme-focus); outline-offset: 3px; }
+.management-page .picker select:enabled:hover + span, .management-page #panels .edited .picker span { border-color: var(--theme-accent); }
+.management-page .simulation .picker { font-size: 14px; }
+.management-page #settings {
+  --gutter: clamp(20px, 3vw, 34px);
+  border: var(--edge);
+  border-radius: 18px;
+  background: var(--theme-surface);
+}
+.management-page .panel-top { border-bottom: var(--edge); padding: 24px var(--gutter); }
+.management-page #connection { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--theme-muted); }
+#connection i { width: 8px; height: 8px; border-radius: 50%; background: var(--theme-house); }
+#connection[data-mode=offline] i { background: var(--theme-danger); }
+#connection[data-mode=partial] i { background: var(--theme-solar); }
+
+/* Editable and protected controls */
+.management-page #panels { padding: 8px var(--gutter) 23px; }
+.management-page #panels h3 {
+  color: var(--theme-accent);
+  font-size: 15px;
+  margin: 15px 0 2px;
+  letter-spacing: -.01em;
+}
+.management-page #panels .setting + h3 { margin-top: 12px; border-top: var(--edge); padding-top: 20px; }
+.management-page .setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 52%);
+  align-items: center;
+  column-gap: 22px;
+  padding: 12px 0;
+  font-weight: 500;
+}
+.management-page .setting p, .management-page .note { font-size: 14px; font-weight: 400; margin-top: 3px; }
+.management-page .field-reason { grid-column: 1 / -1; color: var(--theme-muted); font-weight: 400; font-size: 14px; margin-top: 6px; }
+.management-page .toggle:has(:disabled), .management-page .toggle input:disabled { cursor: default; }
+.management-page .setting select { font-size: 15px; font-weight: 400; padding-inline: 9px; }
+.management-page #panels .edited input[type=time] { border-color: var(--theme-accent); }
+.management-page .setting:is(.threshold, .limit, .toggle), .management-page dl .setting { grid-template-columns: 1fr auto; }
+.management-page .stepper {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--control);
+  border-radius: 10px;
+}
+.management-page .edited .stepper { border-color: var(--theme-accent); }
+.management-page .threshold label::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  background: var(--theme-grid);
+  border-radius: 50%;
+}
+.management-page .threshold label[for=return]::before { background: var(--theme-house); }
+.management-page .stepper button {
+  border: 0;
+  height: 44px;
+  width: 44px;
+  font-weight: 400;
+  font-size: 22px;
+  color: var(--theme-accent);
+}
+.management-page .stepper div { display: flex; align-items: center; padding-right: 12px; font-weight: 600; }
+.management-page .stepper input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  width: 45px;
+  font-size: 18px;
+  font-weight: 650;
+  padding: 2px;
+  border: none;
+  appearance: textfield;
+  min-height: 36px;
+}
+.management-page .limit .stepper :is(#maxCharge, #maxAC) { width: 65px; padding-right: 5px; }
+.management-page .stepper input::-webkit-inner-spin-button, .management-page .stepper input::-webkit-outer-spin-button { appearance: none; }
+.management-page .charge-range {
+  margin: 15px 0 12px;
+  height: 7px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, var(--theme-grid) var(--low), var(--theme-border) var(--low) var(--high), var(--theme-house) var(--high));
+}
+.management-page .times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 4px 0 24px; }
+.management-page .times label { display: flex; flex-direction: column; justify-content: flex-end; color: var(--theme-muted); font-size: 14px; gap: 5px; }
+.management-page .times + .setting { border-top: var(--edge); padding-top: 24px; }
+.management-page .toggle, .management-page dl .setting { border-top: var(--edge); min-height: 62px; }
+.management-page .toggle { cursor: pointer; }
+.management-page .toggle input {
+  appearance: none;
+  width: 48px;
+  height: 28px;
+  min-height: 0;
+  padding: 3px;
+  border-radius: 16px;
+  cursor: pointer;
+  background: var(--theme-muted);
+}
+.management-page .toggle input::before {
+  content: '';
+  display: block;
+  background: var(--theme-surface);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+.management-page .toggle input:checked { background: var(--theme-accent); }
+.management-page .toggle input:checked::before { transform: translateX(20px); }
+.management-page #panel-protected .note { margin: 14px 0; }
+.management-page .setting dd { font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* Shared draft and save results */
+.management-page .actions {
+  border-top: var(--edge);
+  padding: 17px var(--gutter) max(17px, env(safe-area-inset-bottom));
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--theme-surface);
+  border-radius: 0 0 18px 18px;
+}
+.management-page #panels :is(input, select, button) { scroll-margin-block: 36px 160px; }
+.management-page .action-row { display: flex; align-items: center; gap: 12px; }
+.management-page .status-text { flex: 1; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--theme-muted); }
+.management-page .success { color: var(--theme-accent); }
+.management-page .action-row button { min-width: 100px; }
+.management-page .feedback { font-size: 14px; font-weight: 500; color: var(--theme-danger); margin-bottom: 12px; white-space: pre-line; max-height: 22vh; overflow-y: auto; }
+.management-page .feedback button { margin-left: 6px; text-decoration: underline; }
+
+@media (max-width: 940px) {
+  .management-page .workspace { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .management-page #categories { grid-template-columns: 1fr 1fr 1fr 1fr; }
+  .management-page #categories button { flex-direction: column; gap: 6px; justify-content: center; text-align: center; position: relative; }
+  #categories .edited::after { position: absolute; right: 7px; top: 8px; }
+  .management-page .simulation { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0; margin-top: 15px; border: 0; }
+  .management-page .simulation label { margin: 0; }
+  .management-page .simulation .picker { width: 48%; }
+}
+@media (max-width: 720px) {
+  .management-page .entry { display: block; max-width: 460px; margin: 22px auto; border-radius: 16px; }
+  .management-page .art { padding: 20px 24px; position: relative; background: var(--theme-elevated); }
+  .management-page .art h1 { font-size: 25px; }
+  .management-page .art-scene, .management-page .art p { display: none; }
+  .management-page .access { padding: 20px 24px 24px; }
+  .management-page .access h2 { font-size: 22px; }
+  .management-page .access .demo-hint { margin-top: 8px; }
+  .management-page .access label { margin: 9px 0 5px; }
+  .management-page .editor { margin-top: 24px; }
+  .management-page .editor-title { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-bottom: 18px; }
+  .management-page .editor-title > div { display: contents; }
+  .management-page .editor-title p { grid-row: 2; grid-column: 1 / -1; margin: 0; font-size: 14px; }
+  .management-page #logout { padding: 6px; }
+  .management-page #categories { grid-template-columns: 1fr 1fr; gap: 4px; }
+  .management-page #categories button { flex-direction: row; font-size: 14px; text-align: left; padding: 8px 12px; gap: 9px; justify-content: flex-start; }
+  .management-page .panel-top { gap: 6px 12px; padding-block: 18px; }
+  .management-page .panel-top h2 { font-size: 21px; }
+  .management-page .setting:not(.toggle, dl .setting) { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 0; }
+  .management-page .setting .stepper { justify-self: start; }
+  .management-page .action-row { flex-wrap: wrap; gap: 9px; }
+  .management-page .status-text { flex: 1 1 100%; }
+  .management-page .action-row button { flex: 1; min-width: 0; }
+  .management-page .actions { padding-block-start: 10px; }
+  .management-page .setting select { font-size: 16px; }
+  .management-page .actions:has(#cancel:disabled):has(#warning[hidden]) { position: static; }
+}
+@media (max-width: 470px) {
+  .management-page #settings { --gutter: 15px; }
+  .management-page .simulation { margin-top: 12px; }
+  .management-page .simulation .picker { flex: 0 0 51%; }
+  .management-page .editor-title h1 { font-size: 26px; }
+  .management-page #categories button { padding: 8px 10px 8px 6px; font-size: 13px; gap: 6px; }
+  .management-page .times { gap: 12px; }
+  .management-page .times input { padding: 8px 4px; }
+}
+@media (max-width: 380px) {
+  .management-page #logout .glyph, .management-page #categories .glyph { display: none; }
+  .management-page #categories button { justify-content: center; text-align: center; }
+  .management-page .times { grid-template-columns: minmax(0, 1fr); }
+  .management-page .access { padding-inline: 16px; }
+  .management-page .art { padding-inline: 16px; }
+  .management-page .editor-title h1 { font-size: 23px; }
+}
+@media (max-height: 520px) {
+  .management-page .actions { position: static; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .management-page :is(.entry, .editor) * { transition: none; }
+}

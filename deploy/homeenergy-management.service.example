@@ -1,0 +1,40 @@
+[Unit]
+Description=Home Energy single-owner Management API (read-only by default)
+After=network.target docker.service homeenergy.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=homeenergy-management
+StateDirectoryMode=0700
+LoadCredential=owner.json:/etc/homeenergy-management/owner.json
+LoadCredential=ha.token:/etc/homeenergy-management/ha.token
+ExecStart=/usr/bin/python3 -I -B /opt/homeenergy-management/management_control.py serve --host home.shin1gamix.com --host home.shin1gamix.gr
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitCORE=0
+TasksMax=32
+MemoryMax=128M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

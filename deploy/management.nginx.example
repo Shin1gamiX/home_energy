@@ -1,0 +1,29 @@
+# Include inside each Home Energy HTTPS virtual host. Preserve server-level
+# security headers and the default no-store map from nginx.conf.example.
+# Define the two limit_req_zone directives in http {} first (docs/MANAGEMENT.md).
+location = /management.html { try_files $uri =404; }
+location = /management.css { try_files $uri =404; }
+location = /management-i18n.js { try_files $uri =404; }
+location = /management.js { try_files $uri =404; }
+
+location ~ ^/api/management/(session|login|logout|activity|save)$ {
+    access_log off;
+    limit_req zone=management_per_ip burst=10 nodelay;
+    limit_req zone=management_global burst=20 nodelay;
+    limit_req_status 429;
+    client_max_body_size 4k;
+    client_body_buffer_size 8k;
+    client_body_timeout 8s;
+    proxy_pass http://127.0.0.1:8778;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header Authorization "";
+    proxy_set_header Origin $http_origin;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 88s;
+    proxy_next_upstream off;
+    proxy_cache off;
+    proxy_buffering off;
+    proxy_intercept_errors off;
+}

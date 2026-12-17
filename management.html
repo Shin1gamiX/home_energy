@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#eff7f6">
+  <script src="/theme.js?v=20261006-theme"></script><title>Management · Home Energy</title>
+  <link rel="stylesheet" href="styles.css?v=20261006-theme">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2218%22%20fill%3D%22%23284e43%22%2F%3E%3Cpath%20fill%3D%22%23f0f6e9%22%20fill-rule%3D%22evenodd%22%20d%3D%22M10%2029%2030%2011Q32%209%2034%2011L43%2019V15H49V25L55%2030Q57%2032%2054%2032H49V52H15V32H10Q7%2032%2010%2029ZM35%2021%2023%2036Q22%2038%2024%2038H31L28%2048%2042%2032H33Z%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="/theme.css?v=20261018-readability-2">
+  <link rel="stylesheet" href="interface.css?v=20261217-management">
+  <link rel="stylesheet" href="management.css">
+</head>
+<body class="management-page">
+<main class="dashboard">
+  <header><a class="brand" href="/" aria-label="Home energy overview"><span class="brand-mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#284e43"/><path fill="#f0f6e9" fill-rule="evenodd" d="M10 29 30 11Q32 9 34 11L43 19V15H49V25L55 30Q57 32 54 32H49V52H15V32H10Q7 32 10 29ZM35 21 23 36Q22 38 24 38H31L28 48 42 32H33Z"/></svg></span><span>shin1gamix<span class="brand-sub">HOME ENERGY</span></span></a>
+    <nav class="page-nav" aria-label="Main navigation">
+      <a href="/"><svg class="page-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span data-i18n="Overview">Overview</span></a>
+      <a href="history.html"><svg class="page-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18M7 14l4-5 4 3 6-7"/></svg><span data-i18n="History">History</span></a>
+      <a href="management.html" aria-current="page"><svg class="page-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span data-i18n="Management">Management</span></a>
+    </nav>
+    <button class="theme-toggle" data-theme-toggle type="button" aria-label="Switch to dark mode" hidden><svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 13.2A8.6 8.6 0 0 1 10.8 3.5a8.7 8.7 0 1 0 9.7 9.7Z"/></svg><svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button></header>
+  <noscript>Enable JavaScript to use Management.</noscript>
+  <div id="connecting" class="opening" role="status">…</div>
+  <section id="signin" class="entry" hidden>
+    <div class="art">
+      <h1 data-copy="management"></h1>
+      <p data-copy="intro"></p>
+      <div class="art-scene" aria-hidden="true"><img src="assets/solar-home.webp" alt=""></div>
+    </div>
+    <form id="login" class="access" method="post">
+      <h2 data-copy="signIn"></h2>
+      <!-- preview-login -->
+      <label for="username" data-copy="username"></label>
+      <input id="username" type="text" required autocapitalize="off" autocomplete="username" spellcheck="false" maxlength="64">
+      <label for="password" data-copy="password"></label>
+      <div class="password">
+        <input id="password" type="password" required autocomplete="current-password" maxlength="128">
+        <button id="reveal" type="button" aria-pressed="false">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/></svg>
+        </button>
+      </div>
+      <label for="code" data-copy="authCode"></label>
+      <input id="code" type="text" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+      <div id="login-error" class="invalid" role="alert" hidden></div>
+      <button id="submit-login" class="primary" type="submit"><span data-copy="signIn"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    </form>
+  </section>
+  <section id="editor" class="editor" hidden>
+    <div class="editor-title">
+      <div><h1 data-copy="management" tabindex="-1"></h1><p id="access-mode"></p></div>
+      <button type="button" id="logout" class="text-action">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></svg><span data-copy="logout"></span>
+      </button>
+    </div>
+    <div id="no-data" hidden>
+      <p id="no-data-message" role="alert"></p>
+      <button type="button" id="reconnect" class="secondary" data-copy="reconnect"></button>
+    </div>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="sections">
+        <nav id="categories" aria-label="Settings">
+          <button type="button" data-panel="power" aria-controls="panel-power" aria-pressed="true">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg>
+            <span data-copy="power"></span>
+          </button>
+          <button type="button" data-panel="schedules" aria-controls="panel-schedules" aria-pressed="false">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18zm0 4v5l3 2"/></svg>
+            <span data-copy="schedules"></span>
+          </button>
+          <button type="button" data-panel="display" aria-controls="panel-display" aria-pressed="false">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6m3-9q5 6 0 12"/></svg>
+            <span data-copy="display"></span>
+          </button>
+          <button type="button" data-panel="protected" aria-controls="panel-protected" aria-pressed="false">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg>
+            <span data-copy="protected"></span>
+          </button>
+        </nav>
+        <!-- preview-simulation -->
+        <button id="refresh" type="button" class="text-action" data-copy="refresh" hidden></button>
+      </aside>
+      <form id="settings" method="post" autocomplete="off" novalidate>
+        <div class="panel-top">
+          <h2 id="heading"></h2>
+          <span id="connection"><i></i><span></span></span>
+        </div>
+        <div id="panels">
+          <div id="panel-power">
+            <h3 data-copy="sources"></h3>
+            <div class="setting">
+              <label for="output" data-copy="output"></label>
+              <select id="output" name="output">
+                <option value="PV-Utility-Battery" data-copy="PV-Utility-Battery"></option>
+                <option value="PV-Battery-Utility" data-copy="PV-Battery-Utility"></option>
+                <option value="PV-Utility-Battery (Grid-Tied PV)" data-copy="PV-Utility-Battery (Grid-Tied PV)"></option>
+              </select>
+            </div>
+            <div class="setting">
+              <label for="charge" data-copy="charge"></label>
+              <select id="charge" name="charge">
+                <option value="PV Priority" data-copy="PV Priority"></option>
+                <option value="PV and Utility" data-copy="PV and Utility"></option>
+                <option value="PV Only" data-copy="PV Only"></option>
+                <option value="PV Priority With Load Reserve" data-copy="PV Priority With Load Reserve"></option>
+              </select>
+            </div>
+            <h3 data-copy="currents"></h3>
+            <div class="setting limit">
+              <div><label for="maxCharge" data-copy="maxCharge"></label><p id="maxCharge-hint">10–160 A</p></div>
+              <div class="stepper">
+                <button type="button" data-step="-1" data-target="maxCharge">−</button>
+                <div><input id="maxCharge" name="maxCharge" type="number" step="1" min="10" max="160" inputmode="numeric" required><span>A</span></div>
+                <button type="button" data-step="1" data-target="maxCharge">+</button>
+              </div>
+            </div>
+            <div class="setting limit">
+              <div><label for="maxAC" data-copy="maxAC"></label><p id="maxAC-hint">10–100 A</p></div>
+              <div class="stepper">
+                <button type="button" data-step="-1" data-target="maxAC">−</button>
+                <div><input id="maxAC" name="maxAC" type="number" step="1" min="10" max="100" inputmode="numeric" required><span>A</span></div>
+                <button type="button" data-step="1" data-target="maxAC">+</button>
+              </div>
+            </div>
+            <h3 data-copy="thresholds"></h3>
+            <div class="setting limit">
+              <div><label for="cutoff" data-copy="cutoff"></label><p id="cutoff-hint">5–30%</p></div>
+              <div class="stepper">
+                <button type="button" data-step="-1" data-target="cutoff">−</button>
+                <div><input id="cutoff" name="cutoff" type="number" step="1" min="5" max="30" inputmode="numeric" required><span>%</span></div>
+                <button type="button" data-step="1" data-target="cutoff">+</button>
+              </div>
+            </div>
+            <div class="setting threshold">
+              <div><label for="grid" data-copy="grid"></label><p id="grid-hint" data-copy="gridHint"></p></div>
+              <div class="stepper">
+                <button type="button" data-step="-1" data-target="grid">−</button>
+                <div><input id="grid" name="grid" type="number" step="1" max="100" inputmode="numeric" required><span>%</span></div>
+                <button type="button" data-step="1" data-target="grid">+</button>
+              </div>
+            </div>
+            <div class="setting threshold">
+              <div><label for="return" data-copy="return"></label><p id="return-hint" data-copy="returnHint"></p></div>
+              <div class="stepper">
+                <button type="button" data-step="-1" data-target="return">−</button>
+                <div><input id="return" name="return" type="number" step="1" max="100" inputmode="numeric" required><span>%</span></div>
+                <button type="button" data-step="1" data-target="return">+</button>
+              </div>
+            </div>
+            <div class="charge-range" aria-hidden="true"></div>
+            <p class="note" data-copy="thresholdNote"></p>
+          </div>
+          <div id="panel-schedules" hidden>
+            <div class="setting">
+              <label for="auxiliaryOutput" data-copy="auxiliaryOutput"></label>
+              <select id="auxiliaryOutput" name="auxiliaryOutput">
+                <option value="OFF" data-copy="off"></option>
+                <option value="SUB" data-copy="SUB"></option>
+                <option value="SBU" data-copy="SBU"></option>
+                <option value="SUF" data-copy="SUF"></option>
+              </select>
+            </div>
+            <div class="times">
+              <label><span data-copy="outputStart"></span><input type="time" name="outputStart" id="outputStart" required></label>
+              <label><span data-copy="outputEnd"></span><input type="time" name="outputEnd" id="outputEnd" required></label>
+            </div>
+            <div class="setting">
+              <label for="auxiliaryCharge" data-copy="auxiliaryCharge"></label>
+              <select id="auxiliaryCharge" name="auxiliaryCharge">
+                <option value="OFF" data-copy="off"></option>
+                <option value="SOF" data-copy="SOF"></option>
+                <option value="SNU" data-copy="SNU"></option>
+                <option value="OSO" data-copy="OSO"></option>
+                <option value="SOR" data-copy="SOR"></option>
+              </select>
+            </div>
+            <div class="times">
+              <label><span data-copy="chargeStart"></span><input type="time" name="chargeStart" id="chargeStart" required></label>
+              <label><span data-copy="chargeEnd"></span><input type="time" name="chargeEnd" id="chargeEnd" required></label>
+            </div>
+            <p class="note" data-copy="scheduleInfo"></p>
+          </div>
+          <div id="panel-display" hidden>
+            <div class="setting">
+              <label for="buzzer" data-copy="buzzer"></label>
+              <select id="buzzer" name="buzzer">
+                <option value="Beeps Only In Fault Mode" data-copy="Beeps Only In Fault Mode"></option>
+                <option value="Beeps Off" data-copy="Beeps Off"></option>
+                <option value="Beeps On" data-copy="Beeps On"></option>
+                <option value="Mute When Input Source Changes" data-copy="Mute When Input Source Changes"></option>
+              </select>
+            </div>
+            <label class="setting toggle"><span data-copy="backlight"></span><input type="checkbox" role="switch" id="backlight" name="backlight"></label>
+            <label class="setting toggle"><span data-copy="autoReturn"></span><input type="checkbox" role="switch" id="autoReturn" name="autoReturn"></label>
+          </div>
+          <div id="panel-protected" hidden>
+            <p class="note" data-copy="readOnly"></p>
+            <dl>
+              <div class="setting"><dt data-copy="batteryType"></dt><dd id="batteryType"></dd></div>
+              <div class="setting"><dt data-copy="inputMode"></dt><dd id="inputMode"></dd></div>
+              <div class="setting"><dt data-copy="restartOverload"></dt><dd id="restartOverload"></dd></div>
+              <div class="setting"><dt data-copy="restartTemperature"></dt><dd id="restartTemperature"></dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="actions">
+          <div class="feedback" role="alert" id="warning" hidden></div>
+          <div class="action-row">
+            <div class="status-text" id="status" role="status"></div>
+            <button type="button" class="secondary" id="cancel" data-copy="cancel" disabled></button>
+            <button type="submit" class="primary" id="save" data-copy="save" disabled></button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </section>
+</main>
+<script src="app.js?v=20261217-management"></script>
+<script src="management-i18n.js"></script>
+<script src="management.js"></script>
+</body>
+</html>

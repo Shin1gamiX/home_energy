@@ -1,0 +1,262 @@
+"""Loopback-only Management demo. All credentials, settings and telemetry are fictional."""
+import argparse
+from datetime import datetime, timedelta
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+import re
+import secrets
+from threading import Lock
+import time
+from urllib.parse import urlsplit
+
+# Share validation and safe ordering only. No HA connection is created by the preview.
+from management_ha import CHOICES as OPTIONS, CONTROLS, plan
+from preview_connection import energy
+from preview_history import (ATHENS, CACHEABLE_ASSETS, combine_days, preview_body, preview_days,
+                             preview_reports, preview_summary, preview_trends)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = CACHEABLE_ASSETS | {
+    'index.html', 'history.html', 'interface.css', 'connection-status.css', 'connection-status.js',
+    'themes/theme-loader.js', 'themes/schedule.js', 'themes/christmas/theme.css',
+    'themes/christmas/theme.js', 'assets/solar-home.webp',
+    'management.html', 'management.css', 'management.js', 'management-i18n.js',
+}
+TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.webp': 'image/webp'}
+API = '/api/preview/'
+LOGIN = {'username': 'demo', 'password': 'preview', 'code': '123456'}
+DEMO_LOGIN = """
+      <div class="demo-hint">
+        <p data-copy="demoNotice"></p>
+        <button type="button" class="text-action" id="fill" data-copy="fill"></button>
+      </div>
+"""
+DEMO_SIMULATION = """
+        <div class="simulation">
+          <label for="scenario" data-copy="simulate"></label>
+          <select id="scenario">
+            <option value="online" data-copy="online"></option>
+            <option value="offline" data-copy="offline"></option>
+            <option value="partial" data-copy="partial"></option>
+          </select>
+        </div>
+"""
+IDLE = 15 * 60
+COOLDOWN = 60
+CHOICES = {key: choices for key, choices in OPTIONS.items() if key in CONTROLS}
+TIMES = ('outputStart', 'outputEnd', 'chargeStart', 'chargeEnd')
+DEFAULTS = {
+    **{key: choices[0] for key, choices in CHOICES.items()},
+    **dict.fromkeys(TIMES, '00:00'),
+    'grid': 35, 'return': 45, 'backlight': True, 'autoReturn': True,
+    'cutoff': 10, 'maxCharge': 100, 'maxAC': 30,
+}
+PROTECTED = {
+    'batteryType': 'Li2', 'inputMode': 'UPS', 'restartOverload': True, 'restartTemperature': True,
+}
+
+
+class Demo:
+    """One simulated inverter, shared by every session on this server."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = Lock()
+        self.sessions = {}
+        self.values = DEFAULTS | PROTECTED
+        self.revision = 0
+        self.unlock = 0
+
+    def request(self, action, token, body):
+        with self.lock:
+            now = self.clock()
+            self.sessions = {key: expiry for key, expiry in self.sessions.items() if expiry > now}
+
+            def snapshot():
+                return dict(authenticated=True, values=self.values.copy(), revision=self.revision,
+                            remaining=max(0, math.ceil(self.unlock - now)),
+                            idleRemaining=math.ceil(self.sessions[token] - now))
+
+            if action == 'login':
+                if body != LOGIN:
+                    return 401, {'error': 'credentials'}, None
+                self.sessions.pop(token, None)
+                token = secrets.token_urlsafe(32)
+                self.sessions[token] = now + IDLE
+                return 200, snapshot(), token
+            if action in ('logout', 'activity') and body != {}:
+                return 400, {'error': 'invalid'}, None
+            if action == 'logout':
+                self.sessions.pop(token, None)
+                return 200, {'authenticated': False}, ''
+            if token not in self.sessions:
+                if action == 'session':
+                    return 200, {'authenticated': False}, None
+                return 401, {'error': 'session'}, None
+            if action != 'session':
+                self.sessions[token] = now + IDLE
+            if action in ('session', 'activity'):
+                return 200, snapshot(), None
+            if (action != 'save' or set(body) != {'changes', 'revision', 'scenario'}
+                    or type(body['revision']) is not int
+                    or body['scenario'] not in ('online', 'offline', 'partial')):
+                return 400, {'error': 'invalid'}, None
+            if self.unlock > now:
+                return 429, dict(error='cooldown', **snapshot()), None
+            if body['revision'] != self.revision:
+                return 409, dict(error='conflict', **snapshot()), None
+            changes = body['changes']
+            try:
+                order = plan(self.values, changes)
+            except ValueError:
+                return 400, {'error': 'invalid'}, None
+            if body['scenario'] == 'offline':
+                return 503, {'error': 'offline'}, None
+            partial = body['scenario'] == 'partial'
+            if partial:
+                changes = {order[0]: changes[order[0]]} if len(order) >= 2 else {}
+            self.values.update(changes)
+            self.revision += 1
+            self.unlock = now + COOLDOWN
+            if partial:
+                return 409, dict(error='partial', applied=list(changes), **snapshot()), None
+            return 200, snapshot(), None
+
+
+def preview_html(path):
+    html = path.read_text(encoding='utf-8')
+    if path.name == 'management.html':
+        html = html.replace('<!-- preview-login -->', DEMO_LOGIN)
+        html = html.replace('<!-- preview-simulation -->', DEMO_SIMULATION)
+        html = re.sub(r'autocomplete="[^"]+"', 'autocomplete="off"', html)
+        html = html.replace('<script src="management.js">',
+                            '<script src="management-demo.js"></script>\n<script src="management.js">')
+    if path.name == 'index.html':
+        html = re.sub(r'<dialog id="collector-dialog".*?</dialog>', '', html, flags=re.S)
+        html = re.sub(r'<script src="collector-control\.js[^>]+></script>', '', html)
+        html = re.sub(r'<button id="restart-dongle"[^>]*>[^<]+</button>', '', html)
+    if path.name in ('index.html', 'history.html'):
+        marker = '<main class="dashboard">'
+        label = 'Design preview · simulated history, not live inverter data.'
+        html = html.replace(marker, marker + f'<p data-i18n="{label}">{label}</p>', 1)
+    return html.encode('utf-8')
+
+
+def day_cutoff(day, cutoff):
+    start = datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=ATHENS)
+    return min(cutoff, int((start + timedelta(days=1)).timestamp()))
+
+
+def history_index(now, cutoff, days):
+    summaries = [preview_summary(day, day_cutoff(day, cutoff)) for day in days]
+    summary = combine_days(summaries, cutoff)
+    summary['trends'] = preview_trends(now.strftime('%Y-%m-%d'))
+    return dict(days=days, updated_at=cutoff, mode_recorded_from=summaries[0]['from'],
+                energy_summary=summary)
+
+
+class Preview(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, payload, token=None, content_type='application/json'):
+        if not isinstance(payload, bytes):
+            payload = json.dumps(payload, allow_nan=False, separators=(',', ':')).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content_type + ('; charset=utf-8' if content_type.startswith('text/') else ''))
+        self.send_header('Content-Length', str(len(payload)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        if token is not None:
+            cookie = f'{self.server.cookie}={token}; Path=/api/preview/; HttpOnly; SameSite=Strict'
+            self.send_header('Set-Cookie', cookie if token else cookie + '; Max-Age=0')
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def valid_host(self):
+        return self.headers.get_all('Host') == [self.server.host]
+
+    def api(self, action, body):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get('Cookie', ''))
+        except CookieError:
+            cookies.clear()
+        session = cookies.get(self.server.cookie)
+        self.reply(*self.server.demo.request(action, session.value if session else None, body))
+
+    def do_GET(self):
+        if not self.valid_host():
+            return self.reply(403, {'error': 'host'})
+        route = urlsplit(self.path).path
+        if route == '/management-demo.js':
+            script = 'window.managementDemo = Object.freeze(' + json.dumps(LOGIN) + ');'
+            return self.reply(200, script.encode(), content_type='text/javascript')
+        if route == API + 'session':
+            return self.api('session', {})
+        name = 'index.html' if route == '/' else route.removeprefix('/')
+        if name in ASSETS:
+            path = ROOT / name
+            if path.is_file() and path.resolve() == path:
+                body = preview_html(path) if path.suffix == '.html' else path.read_bytes()
+                return self.reply(200, body, content_type=TYPES[path.suffix])
+        now = datetime.now(ATHENS)
+        cutoff = int(now.timestamp() // 5) * 5
+        if route == '/api/energy':
+            return self.reply(200, energy('live', cutoff))
+        if route == '/reports/index.json':
+            return self.reply(200, preview_reports(cutoff))
+        if route.startswith('/history/'):
+            days = preview_days(now)
+            if route == '/history/index.json':
+                return self.reply(200, history_index(now, cutoff, days))
+            day = route.removeprefix('/history/').removesuffix('.json')
+            if day in days and route.endswith('.json'):
+                body, _ = preview_body(day, day_cutoff(day, cutoff))
+                return self.reply(200, body)
+        self.reply(404, {'error': 'missing'})
+
+    def do_POST(self):
+        if not self.valid_host() or self.headers.get_all('Origin') != ['http://' + self.server.host]:
+            return self.reply(403, {'error': 'origin'})
+        if self.path not in {API + action for action in ('login', 'logout', 'activity', 'save')}:
+            return self.reply(404, {'error': 'missing'})
+        if self.headers.get_content_type() != 'application/json':
+            return self.reply(415, {'error': 'invalid'})
+        sizes = self.headers.get_all('Content-Length', [])
+        if ('Transfer-Encoding' in self.headers or len(sizes) != 1
+                or not re.fullmatch(r'[0-9]{1,4}', sizes[0]) or int(sizes[0]) > 4096):
+            return self.reply(400, {'error': 'invalid'})
+        try:
+            body = json.loads(self.rfile.read(int(sizes[0])).decode('utf-8'))
+        except (ValueError, RecursionError):
+            return self.reply(400, {'error': 'invalid'})
+        if not isinstance(body, dict):
+            return self.reply(400, {'error': 'invalid'})
+        self.api(self.path.removeprefix(API), body)
+
+
+class PreviewServer(ThreadingHTTPServer):
+    def __init__(self, port=8776, clock=time.monotonic):
+        super().__init__(('127.0.0.1', port), Preview)
+        self.host = f'127.0.0.1:{self.server_port}'
+        self.cookie = f'energy_demo_{self.server_port}'
+        self.demo = Demo(clock)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=8776)
+    with PreviewServer(parser.parse_args().port) as server:
+        print(f'Local synthetic preview at http://{server.host}/management.html', flush=True)
+        server.serve_forever()

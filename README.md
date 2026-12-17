@@ -1,6 +1,6 @@
 # Home Energy
 
-A mobile-first home energy dashboard for a solar inverter and battery monitored through Home Assistant and EyeBond Local. Readings and history remain read-only; an optional, separately deployed password-protected service can restart the monitoring dongle. Includes an overview and interactive history, in English, Greek and Russian.
+A mobile-first dashboard for a solar inverter and battery monitored through Home Assistant and EyeBond Local. Overview and History show public readings. [Management](docs/MANAGEMENT.md) lets one authenticated owner review and change selected inverter settings. A separate password-protected service can restart the monitoring dongle. All three pages support English, Greek and Russian.
 
 This repository contains application code and generic deployment examples, **not a backup of Home Assistant or a running installation**. It contains no production readings, credentials, certificates or device serial numbers. Existing public project branding is retained.
 
@@ -14,7 +14,8 @@ The optional reporting launchers and guarded deployment helpers are installation
 - Records fresh readings into minute aggregates, with daily, weekly and monthly history, plus all-time kWh totals and a monthly breakdown.
 - Supports metric filters, averaging intervals, drag-to-zoom, synchronized inspection and optional minimum/maximum indicators.
 - Clicking an Overview source box opens its last 12 elapsed hours of power (Solar total, Grid, House or signed Battery power), with minute averages, gaps, zoom and keyboard/touch inspection. It loads only on demand through the shared history cache; this is recorded history, not a live power stream. `power-history.js` and `power-history.css` implement this view. Deploy their exact asset routes before the updated Overview HTML; no backend or device changes are needed.
-- Offers a shared light/dark toggle on Overview, History and the 404 page. It follows the device preference until a choice is saved in this browser.
+- Offers a shared light/dark toggle on Overview, History, Management and the 404 page. It follows the device preference until a choice is saved in this browser.
+- Protects Management with a password and an authenticator code. The optional editing mode supports 16 controls with live safety checks, confirmation and a shared 60-second cooldown. Four settings always remain read-only.
 - Supports separate seasonal themes on Overview. Christmas is scheduled annually for 1–31 December in Athens time, with automatic removal on 1 January; History and reporting/data logic are unaffected. See [seasonal themes and adding another theme](docs/SEASONAL_THEMES.md).
 - Publishes a deliberately public, no-login view. It does not change inverter settings.
 - Offers an optional **Restart dongle** password dialog: two wrong passwords lock out the client network for five minutes; a five-minute restart cooldown is global. It remains unavailable until privately configured. See [Collector restart setup and security](docs/CONTROL.md).
@@ -212,7 +213,7 @@ status route against Nginx before considering deployment complete.
 
 ## Privacy and operational limits
 
-The website has no login by design. Public live readings and history can reveal household activity. Add access control at the proxy if this is not acceptable. Never publish the Recorder database, history SQLite database, `.env`, SSH keys or TLS keys.
+Management requires sign-in. Public live readings and history can reveal household activity. Add access control at the proxy if this is not acceptable. Never publish the Recorder database, history SQLite database, Management credentials or session databases, `.env`, SSH keys or TLS keys.
 
 Grid import and some derived readings are estimates, not billing-grade measurements. Battery current is **A (average)**, not remaining **Ah**. History begins when recording starts and does not recover missing outage periods. Keep runtime backups separately from Git; there is currently no automatic retention limit.
 
