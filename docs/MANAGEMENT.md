@@ -127,8 +127,9 @@ always read-only. The browser cannot select a Home Assistant entity, register, s
 
 | Setting | Allowed new value | Additional restriction |
 |---|---|---|
-| Maximum charging current | 10–160 A | Locked while charging |
-| Maximum AC charging current | 10–100 A | Locked while charging and cannot exceed total charging current |
+| Charging source | Four supported EyeBond modes | Review required while charging |
+| Maximum charging current | 10–160 A | Must exceed the AC limit |
+| Maximum AC charging current | 10–100 A | Must stay strictly below the total, including between commands |
 | Low battery cutoff | 5–30% | Standby only, below the switch-to-grid threshold |
 
 These are whole-number limits on submitted changes. The UI preserves existing measured
@@ -136,14 +137,26 @@ values. Both current entities expose a generic 200 A range. The [inverter label]
 and [ANENJI specifications](https://anenji.com/products/11kw-48v-hybrid-solar-inverter-off-grid-on-grid-2mppt-with-wifi)
 give 160 A as the maximum combined charging current for the ANJ-HHS-11KW-48V-WIFI.
 The appropriate operating setting depends on the battery bank and installation.
-The server checks all three limits and requires explicit confirmation of any changes to them.
+At 10 A AC, the lowest whole-amp total is 11 A. At 100 A AC it is 101 A.
+Management validates the pair before sending any changes and lowers AC first or
+raises the total first when both limits change in the same direction.
+
+Charging source and both current limits require confirmation. During charging the
+review also explains EyeBond's recommendation to stop charging first. A change can
+take effect immediately. Manufacturer approval for remote mid-charge changes on
+this firmware remains unverified. Waiting for charging to finish avoids that uncertainty.
+The server checks the charging acknowledgement against fresh readings before
+dispatch and again before each affected command. If the state changes, review
+the remaining edits again. Completed commands can still take effect.
 
 Every save rechecks the exporter and four health indicators, the changing inverter clock,
 expected entity and register pairings, configuration restrictions and previous values.
 Unavailable or stale data stops dispatch. A stable setting alone does not mean stale data.
 Changing active schedule times requires selecting Off first or in the same save.
 The grid threshold must stay above cutoff and below the return threshold.
-A control with an active protection or an EyeBond safety warning remains locked.
+Active protections always block edits. The only advisories eligible for review are
+the exact operating-mode warning on the five routing settings and the exact
+charging warning on the three charging settings. Additional warnings block the edit.
 The app will not stop the inverter, disable charging or clear protections to unlock it.
 Never enable grid-tied operation without confirming the installation is approved for it.
 

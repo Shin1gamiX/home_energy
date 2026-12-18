@@ -35,7 +35,8 @@ SAMPLES = {
     'restartTemperature': ('switch', 'over_temperature_restart', 683, 'on'),
 }
 ROUTING = {'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge', 'output'}
-CHARGING_BLOCKS = {'charge', 'maxCharge', 'maxAC'}
+CHARGING = {'charge', 'maxCharge', 'maxAC'}
+CHARGE_WARNING = 'Stop active battery charging before changing this setting.'
 PROTECTED = {'batteryType', 'inputMode', 'restartOverload', 'restartTemperature'}
 
 
@@ -55,7 +56,7 @@ def make_states(now=None):
     for key, (kind, suffix, register, value) in SAMPLES.items():
         attrs = dict(register=register, editable=True, policy_editable=True, tested=True,
                      blocked_by_inverter=False, blocked={'active': False}, experimental=False,
-                     requires_confirm=key not in CHARGING_BLOCKS,
+                     requires_confirm=key not in CHARGING,
                      unsafe_while_running=key == 'cutoff' or key in ROUTING,
                      reboot_required=False, reasons=[], warnings=[])
         if kind == 'select':
@@ -108,8 +109,9 @@ class MappingTests(unittest.TestCase):
         self.assertIs(type(self.initial.values['grid']), int)
         self.assertIs(self.initial.values['autoReturn'], True)
         self.assertEqual(self.initial.blocked, {})
-        self.assertEqual(set(self.initial.confirm), ha.CONTROLS.keys() - {'charge'})
-        self.assertEqual(set(self.initial.public()), {'revision', 'values', 'blocked', 'confirm'})
+        self.assertEqual(set(self.initial.confirm), ha.CONTROLS.keys())
+        self.assertEqual(set(self.initial.public()), {'revision', 'values', 'blocked', 'confirm', 'charging'})
+        self.assertIs(self.initial.public()['charging'], False)
         self.assertNotIn(PREFIX, json.dumps(self.initial.public()))
 
     def test_revision_tracks_settings_including_protected_fields(self):
@@ -181,7 +183,7 @@ class MappingTests(unittest.TestCase):
                 self.assertLess(values['grid'], values['return'])
 
     def test_intermediate_states_keep_cutoff_and_currents_ordered(self):
-        lower = {'cutoff': 5, 'grid': 8, 'return': 10, 'maxCharge': 10, 'maxAC': 10}
+        lower = {'cutoff': 5, 'grid': 8, 'return': 10, 'maxCharge': 11, 'maxAC': 10}
         upper = {'cutoff': 30, 'grid': 35, 'return': 45, 'maxCharge': 160, 'maxAC': 100}
         mixed = {'cutoff': 12, 'grid': 40, 'return': 41, 'maxCharge': 150, 'maxAC': 80}
         for initial, draft in ((lower, upper), (upper, lower), (upper, mixed), (mixed, upper)):
@@ -192,13 +194,14 @@ class MappingTests(unittest.TestCase):
                 values[key] = draft[key]
                 self.assertLess(values['cutoff'], values['grid'])
                 self.assertLess(values['grid'], values['return'])
-                self.assertLessEqual(values['maxAC'], values['maxCharge'])
+                self.assertLess(values['maxAC'], values['maxCharge'])
 
     def test_incomplete_or_invalid_drafts(self):
         for draft in (None, [], {}, {'grid': 35}, {'grid': 10}, {'return': 35}, {'grid': 46},
                       {'grid': 60, 'return': 60}, {'auxiliaryOutput': 'SUB'},
                       {'cutoff': 20, 'grid': 20}, {'cutoff': 30, 'grid': 29},
                       {'maxCharge': 29}, {'maxCharge': 60, 'maxAC': 61},
+                      {'maxAC': 100}, {'maxCharge': 30}, {'maxCharge': 60, 'maxAC': 60},
                       {'auxiliaryCharge': 'SOF', 'chargeStart': '10:25', 'chargeEnd': '10:25'}):
             with self.subTest(draft=draft), self.assertRaises(ValueError):
                 ha.plan(self.initial.values, draft)
@@ -215,7 +218,6 @@ class MappingTests(unittest.TestCase):
 
     def test_only_five_running_advisories_can_be_confirmed(self):
         self.assertEqual(ha.RUNNING_CONFIRM, ROUTING)
-        charging = dict.fromkeys(CHARGING_BLOCKS, 'charging')
         for mode in ('Mains', 'Off-Grid'):
             warning = f"Changing this setting while inverter mode is '{mode}' may be unsafe."
             self.records[ha.MODE]['state'] = mode
@@ -228,12 +230,50 @@ class MappingTests(unittest.TestCase):
                     active['state'] = 'on'
                     snapshot = self.snapshot()
                     self.assertTrue(ROUTING.issubset(snapshot.confirm))
-                    self.assertEqual(snapshot.blocked, {'cutoff': 'running'} | charging)
+                    self.assertEqual(snapshot.blocked, {'cutoff': 'running'})
                     active['state'] = 'off'
                     self.assertEqual(self.snapshot().blocked, {'cutoff': 'running'})
-        self.records = make_states(self.now)
+
+    def test_charging_advisory_requires_known_mode_and_matching_conditions(self):
+        self.assertEqual(ha.CHARGING_CONTROLS, CHARGING)
+        active = self.records['binary_sensor.' + MONITOR + 'charging_active']
+        active['state'] = 'on'
+        for key in CHARGING:
+            self.records[ha.entity(key)]['attributes']['warnings'] = [CHARGE_WARNING]
+        for mode in ('Mains', 'Off-Grid', 'Standby', 'Stand-by'):
+            self.records[ha.MODE]['state'] = mode
+            snapshot = self.snapshot()
+            self.assertIs(snapshot.public()['charging'], True)
+            self.assertTrue(CHARGING.isdisjoint(snapshot.blocked))
+            self.assertTrue(CHARGING.issubset(snapshot.confirm))
+        for mode in ('Fault', 'New mode'):
+            self.records[ha.MODE]['state'] = mode
+            self.assertTrue(CHARGING.issubset(self.snapshot().blocked))
+        self.records[ha.MODE]['state'] = 'Mains'
+        active['state'] = 'off'
+        self.assertTrue(CHARGING.issubset(self.snapshot().blocked))
+        active['state'] = 'unavailable'
+        with self.assertRaises(ha.Unavailable):
+            self.snapshot()
+
+    def test_charging_review_cannot_acknowledge_other_warnings_or_device_blocks(self):
         self.records['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'on'
-        self.assertEqual(self.snapshot().blocked, charging)
+        self.records[ha.MODE]['state'] = 'Mains'
+        for key in CHARGING:
+            attrs = self.records[ha.entity(key)]['attributes']
+            for warnings in (None, {}, CHARGE_WARNING, [CHARGE_WARNING + ' '],
+                             [CHARGE_WARNING, 'Another warning'], [CHARGE_WARNING] * 2):
+                attrs['warnings'] = warnings
+                self.assertEqual(self.snapshot().blocked[key], 'policy')
+            attrs['warnings'] = [CHARGE_WARNING]
+            for field, value in (('unsafe_while_running', True), ('unsafe_while_running', None),
+                                 ('blocked_by_inverter', True), ('reasons', ['Stop']), ('editable', False)):
+                original = attrs[field]
+                attrs[field] = value
+                self.assertEqual(self.snapshot().blocked[key], 'policy')
+                attrs[field] = original
+        self.records[ha.entity('backlight')]['attributes']['warnings'] = [CHARGE_WARNING]
+        self.assertEqual(self.snapshot().blocked, {'cutoff': 'running', 'backlight': 'policy'})
 
     def test_running_exception_requires_exact_mode_warning_and_valid_metadata(self):
         self.records[ha.MODE]['state'] = 'Mains'

@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from management_auth import Auth, build_credentials, totp
 from management_control import API, COOKIE, Management, Server, start_auth
 from management_ha import MODE, MONITOR, HomeAssistant, Unavailable, WriteNotSent, entity, parse_snapshot
-from test_management_ha import make_health, make_states, response
+from test_management_ha import CHARGE_WARNING, CHARGING, make_health, make_states, response
 
 
 class Fixture:
@@ -306,42 +306,89 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(result['values']['grid'], 39)
         self.assertEqual(self.ha.sent, [])
 
-    def test_live_charging_or_running_blocks_whole_batch(self):
+    def enable_charging(self):
         self.ha.states[MODE]['state'] = 'Mains'
         self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'on'
-        for key, value in (('charge', 'PV Only'), ('maxCharge', 160), ('maxAC', 100), ('cutoff', 20)):
+        for key in CHARGING:
+            self.ha.states[entity(key)]['attributes']['warnings'] = [CHARGE_WARNING]
+
+    def test_charging_requires_specific_review_and_each_changed_key(self):
+        self.enable_charging()
+        draft = {'charge': 'PV Only', 'maxCharge': 120, 'maxAC': 50}
+        for key, value in draft.items():
             status, result = self.save({'backlight': False, key: value})
-            self.assertEqual((status, result['error']), (409, 'policy'))
-            self.assertEqual(result['blocked'][key], 'running' if key == 'cutoff' else 'charging')
+            self.assertEqual((status, result['error'], result['charging']), (409, 'conflict', True))
+            self.assertEqual(self.save(draft, confirmed=sorted(CHARGING - {key}), chargingConfirmed=True)[0], 400)
+        for bad in (1, 'true', [], None):
+            self.assertEqual(self.save(draft, chargingConfirmed=bad)[0], 400)
+        self.assertEqual(self.save({'backlight': False}, chargingConfirmed=True)[0], 409)
+        self.assertEqual(self.save(draft | {'cutoff': 20}, chargingConfirmed=True)[1]['blocked']['cutoff'], 'running')
         self.assertEqual(self.app.remaining(), 0)
         self.assertEqual(self.ha.sent, [])
-        self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'off'
-        self.assertEqual(self.save({'charge': 'PV Only', 'maxCharge': 120, 'maxAC': 50})[0], 200)
+        status, result = self.save(draft, chargingConfirmed=True)
+        self.assertEqual((status, result['remaining']), (200, 60))
         self.assertEqual(self.ha.sent, ['maxCharge', 'maxAC', 'charge'])
+        self.revision = result['revision']
+        self.assertEqual(self.save({'maxAC': 15}, chargingConfirmed=True)[0], 429)
+
+    def test_charging_review_cannot_bypass_new_warning_fault_or_disconnect(self):
+        draft = {'maxAC': 45, 'grid': 37}
+        self.assertEqual(self.save(draft, chargingConfirmed=True)[0], 409)
+        self.enable_charging()
+        warnings = self.ha.states[entity('maxAC')]['attributes']['warnings']
+        warnings.append('New warning')
+        self.assertEqual(self.save(draft, chargingConfirmed=True)[1]['error'], 'policy')
+        warnings.pop()
+        for guard in ('fault_active', 'battery_protection_active', 'thermal_warning_active', 'load_protection_active'):
+            state = self.ha.states['binary_sensor.' + MONITOR + guard]
+            state['state'] = 'on'
+            self.assertEqual(self.save(draft, chargingConfirmed=True)[1]['blocked']['maxAC'], 'fault')
+            state['state'] = 'off'
+        self.ha.online = False
+        self.assertEqual(self.save(draft, chargingConfirmed=True)[0], 503)
+        self.assertEqual(self.ha.sent, [])
+        self.assertEqual(self.app.remaining(), 0)
+
+    def test_charging_stops_during_save_leaves_later_charging_edits_unsent(self):
+        self.enable_charging()
+        apply = self.ha.apply_one
+
+        def finish_charging(key, value, deadline):
+            apply(key, value, deadline)
+            self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'off'
+            for name in CHARGING:
+                self.ha.states[entity(name)]['attributes']['warnings'] = []
+
+        self.ha.apply_one = finish_charging
+        status, result = self.save({'maxAC': 15, 'charge': 'PV Only'}, chargingConfirmed=True)
+        self.assertEqual((status, result['reason'], result['remaining']), (409, 'policy', 60))
+        self.assertEqual(result['unsent'], ['charge'])
+        self.assertEqual(self.ha.sent, ['maxAC'])
 
     def test_protected_and_out_of_bound_fields_never_dispatch(self):
         for key, value in [('batteryType', 'Li4'), ('inputMode', 'APL'), ('restartOverload', False),
                            ('restartTemperature', False), ('maxAC', 101), ('maxCharge', 161),
-                           ('maxCharge', 20), ('cutoff', 31), ('maxAC', 9), ('maxAC', 10.1)]:
+                           ('maxCharge', 20), ('maxCharge', 30), ('maxAC', 100),
+                           ('cutoff', 31), ('maxAC', 9), ('maxAC', 10.1)]:
             with self.subTest(key=key):
                 self.assertEqual(self.save({'backlight': False, key: value})[0], 400)
         self.assertEqual(self.app.remaining(), 0)
         self.assertEqual(self.ha.sent, [])
 
     def test_explicit_confirmation_required_exactly_for_sensitive_edits(self):
-        for key, value in [('grid', 40), ('cutoff', 25), ('maxCharge', 160), ('maxAC', 100)]:
+        for key, value in [('grid', 40), ('cutoff', 25), ('maxCharge', 160), ('maxAC', 99), ('charge', 'PV Only')]:
             payload = dict(changes={key: value}, revision=self.revision)
             self.assertEqual(self.app.request('save', self.token, payload, self.client)[0], 400)
             for bad in ([], [key, key], ['output'], [key, 'charge'], None, key, {}, [{}]):
                 self.assertEqual(self.save(payload['changes'], confirmed=bad)[0], 400)
         self.assertEqual(self.ha.sent, [])
         self.assertEqual(self.app.remaining(), 0)
-        payload = dict(changes={'charge': 'PV Only'}, revision=self.revision)
+        payload = dict(changes={'charge': 'PV Only'}, revision=self.revision, confirmed=['charge'])
         self.assertEqual(self.app.request('save', self.token, payload, self.client)[0], 200)
         self.assertEqual(self.ha.sent, ['charge'])
 
     def test_new_limits_confirmed_in_order_with_cooldown(self):
-        draft = {'cutoff': 5, 'grid': 8, 'return': 10, 'maxCharge': 10, 'maxAC': 10}
+        draft = {'cutoff': 5, 'grid': 8, 'return': 10, 'maxCharge': 11, 'maxAC': 10}
         status, result = self.save(draft)
         self.assertEqual((status, result['remaining']), (200, 60))
         self.assertEqual(self.ha.sent, ['cutoff', 'grid', 'return', 'maxAC', 'maxCharge'])
@@ -361,7 +408,7 @@ class ManagementTest(unittest.TestCase):
             self.ha.states['binary_sensor.' + MONITOR + 'charging_active']['state'] = 'on'
 
         self.ha.apply_one = starts_charging
-        status, result = self.save({'maxCharge': 10, 'maxAC': 10})
+        status, result = self.save({'maxCharge': 11, 'maxAC': 10})
         self.assertEqual((status, result['error'], result['remaining']), (409, 'partial', 60))
         self.assertEqual(result['reason'], 'policy')
         self.assertEqual(result['applied'], ['maxAC'])
@@ -371,13 +418,14 @@ class ManagementTest(unittest.TestCase):
 
     def test_new_confirmation_requirement_during_batch_stops_dispatch(self):
         apply = self.ha.apply_one
+        self.ha.states[entity('buzzer')]['attributes']['requires_confirm'] = False
 
         def needs_confirmation(key, value, deadline):
             apply(key, value, deadline)
-            self.ha.states[entity('charge')]['attributes']['requires_confirm'] = True
+            self.ha.states[entity('buzzer')]['attributes']['requires_confirm'] = True
 
         self.ha.apply_one = needs_confirmation
-        status, result = self.save({'maxAC': 10, 'charge': 'PV Only'})
+        status, result = self.save({'maxAC': 10, 'buzzer': 'Beeps Off'}, confirmed=['maxAC'])
         self.assertEqual((status, result['error']), (409, 'partial'))
         self.assertEqual(self.ha.sent, ['maxAC'])
 
@@ -464,7 +512,7 @@ class ManagementTest(unittest.TestCase):
                 self.assertEqual(post(payload)[0], 401)
 
                 session = cookie.split(';', 1)[0]
-                draft = {'maxCharge': 10, 'maxAC': 10, 'cutoff': 5}
+                draft = {'maxCharge': 11, 'maxAC': 10, 'cutoff': 5}
                 payload = json.dumps(dict(changes=draft, revision=result['revision'], confirmed=list(draft)))
                 self.assertEqual(post(payload, 'save')[0], 401)
                 self.assertEqual(post(payload, 'save', Cookie=session, Origin='https://other.test')[0], 403)

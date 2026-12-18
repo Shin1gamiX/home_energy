@@ -18,7 +18,8 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from management_auth import Auth, Throttled, load_credentials, read_private
-from management_ha import HomeAssistant, Unavailable, WRITE_TIMEOUT, WriteNotSent, WriteTimeout, plan
+from management_ha import (CHARGING_CONTROLS, HomeAssistant, Unavailable, WRITE_TIMEOUT,
+                           WriteNotSent, WriteTimeout, needs_charging_review, plan)
 
 API = '/api/management/'
 COOKIE = '__Host-homeenergy-management'
@@ -111,7 +112,9 @@ class Management:
         if not self.ha.writable:
             return 403, {'error': 'readonly'}
         confirmed = data.get('confirmed', [])
-        if (set(data) - {'changes', 'revision', 'confirmed'} or not isinstance(data.get('changes'), dict)
+        charging_confirmed = data.get('chargingConfirmed', False)
+        if (set(data) - {'changes', 'revision', 'confirmed', 'chargingConfirmed'}
+                or type(charging_confirmed) is not bool or not isinstance(data.get('changes'), dict)
                 or not isinstance(confirmed, list) or not all(isinstance(k, str) for k in confirmed)
                 or len(confirmed) != len(set(confirmed))
                 or not isinstance(data.get('revision'), str) or not re.fullmatch('[0-9a-f]{64}', data['revision'])):
@@ -133,17 +136,20 @@ class Management:
                 return 400, {'error': 'invalid'}
             if any(k in before.blocked for k in keys):
                 return 409, dict(self._view(token, before), error='policy')
+            # Charging can change without altering a single setting in the revision.
+            if charging_confirmed != needs_charging_review(keys, before.charging):
+                return 409, dict(self._view(token, before), error='conflict')
             if set(confirmed) != set(keys).intersection(before.confirm):
                 return 400, {'error': 'invalid'}
             if not self.auth.session(token):
                 return 401, {'error': 'session'}
             if not self._reserve(SAVE_BUDGET + COOLDOWN):
                 return 429, dict(self._view(token, before), error='cooldown')
-            return self._dispatch(token, before, keys, data['changes'], confirmed)
+            return self._dispatch(token, before, keys, data['changes'], confirmed, charging_confirmed)
         finally:
             self.writer.release()
 
-    def _dispatch(self, token, current, keys, changes, confirmed):
+    def _dispatch(self, token, current, keys, changes, confirmed, charging_confirmed):
         deadline = time.monotonic() + SAVE_BUDGET
         attempted = []
         reason = None
@@ -151,6 +157,7 @@ class Management:
         try:
             for key in keys:
                 if (key in current.blocked or (key in current.confirm and key not in confirmed)
+                        or (key in CHARGING_CONTROLS and current.charging != charging_confirmed)
                         or not self.auth.session(token)):
                     reason = 'policy'
                     break

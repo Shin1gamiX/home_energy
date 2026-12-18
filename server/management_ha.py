@@ -46,8 +46,10 @@ WRITE_LIMITS = {
     'maxCharge': (10, 160), 'maxAC': (10, 100),
 }
 CURRENT_LIMITS = ('maxCharge', 'maxAC')
+CHARGING_CONTROLS = frozenset({'charge', *CURRENT_LIMITS})
+CHARGING_ADVISORY = 'Stop active battery charging before changing this setting.'
 RUNNING_CONFIRM = frozenset({'output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge'})
-ALWAYS_CONFIRM = {'cutoff', *CURRENT_LIMITS, *RUNNING_CONFIRM}
+ALWAYS_CONFIRM = {'cutoff', *CHARGING_CONTROLS, *RUNNING_CONFIRM}
 CHOICES = {
     'output': ('PV-Utility-Battery', 'PV-Battery-Utility', 'PV-Utility-Battery (Grid-Tied PV)'),
     'charge': ('PV Priority', 'PV and Utility', 'PV Only', 'PV Priority With Load Reserve'),
@@ -121,8 +123,8 @@ def plan(current, changes):
     target = current | changes
     if not target['cutoff'] < target['grid'] < target['return'] <= 100:
         raise ValueError('Invalid thresholds')
-    if target['maxAC'] > target['maxCharge']:
-        raise ValueError('AC charging current exceeds total')
+    if target['maxAC'] >= target['maxCharge']:
+        raise ValueError('AC charging current must be below total')
     # Lower the smallest limit first, raise the largest first. Each confirmed
     # intermediate state must remain valid even if the next write never occurs.
     order = []
@@ -139,6 +141,10 @@ def plan(current, changes):
         order.extend([mode, start, end] if target[mode] == 'OFF' else [start, end, mode])
     order.extend(['buzzer', 'backlight', 'autoReturn', 'charge', 'output'])
     return [k for k in order if k in changes]
+
+
+def needs_charging_review(keys, charging):
+    return charging and any(key in CHARGING_CONTROLS for key in keys)
 
 
 def fresh(stamp, now):
@@ -226,13 +232,17 @@ def policy(key, attrs, guards, mode):
 
 def operating_restriction(key, attrs, guards, mode):
     """Keep unknown operating states and warnings outside the confirmation exception."""
-    if guards['charging_active'] and (key == 'charge' or key in CURRENT_LIMITS):
-        return 'charging'
     unsafe = attrs.get('unsafe_while_running')
     warnings = attrs.get('warnings')
+    standby = mode.casefold() in ('standby', 'stand-by')
+    if key in CHARGING_CONTROLS:
+        if unsafe is not False or (not standby and mode not in ('Mains', 'Off-Grid')):
+            return 'policy'
+        if guards['charging_active'] and warnings == [CHARGING_ADVISORY]:
+            return None
     if key in RUNNING_CONFIRM and type(unsafe) is not bool:
         return 'policy'
-    if mode.casefold() not in ('standby', 'stand-by'):
+    if not standby:
         if key in RUNNING_CONFIRM:
             if mode not in ('Mains', 'Off-Grid'):
                 return 'policy'
@@ -251,6 +261,7 @@ class Snapshot:
     values: dict
     blocked: dict
     confirm: list
+    charging: bool
 
     @property
     def revision(self):
@@ -259,7 +270,7 @@ class Snapshot:
 
     def public(self):
         return dict(values=self.values, revision=self.revision,
-                    blocked=self.blocked, confirm=self.confirm)
+                    blocked=self.blocked, confirm=self.confirm, charging=self.charging)
 
 
 def parse_snapshot(fetch, now):
@@ -291,7 +302,7 @@ def parse_snapshot(fetch, now):
                 blocked[key] = reason
             if key in ALWAYS_CONFIRM or attrs.get('requires_confirm') is not False:
                 confirm.append(key)
-    return Snapshot(values, blocked, confirm)
+    return Snapshot(values, blocked, confirm, guards['charging_active'])
 
 
 READ_FAILURES = (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError,

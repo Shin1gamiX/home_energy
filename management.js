@@ -7,6 +7,7 @@
   const settings = byId('settings');
   const review = byId('route-review');
   const routing = new Set(['output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge']);
+  const chargingSettings = new Set(['charge', 'maxCharge', 'maxAC']);
   const fields = [...byId('panels').querySelectorAll('select, input')];
   const categories = [...byId('categories').querySelectorAll('button')];
   const steps = [...settings.querySelectorAll('button[data-step]')];
@@ -150,10 +151,12 @@
     const connected = demo ? result.connected !== false : result.connected === true;
     const writable = Boolean(demo) || result.writable === true;
     if (!(result.idleRemaining > 0) || (connected && !result.values)) throw new Error('Missing session data');
+    if (!demo && connected && typeof result.charging !== 'boolean') throw new Error('Missing charging state');
     // Keep an existing draft visible, but locked, until the inverter can be read again.
     const values = result.values ?? session?.values;
     const revision = result.values ? result.revision : session?.revision;
-    session = {values, revision, connected, writable, blocked: result.blocked ?? {}, confirm: result.confirm ?? []};
+    session = {values, revision, connected, writable, charging: result.charging,
+      blocked: result.blocked ?? {}, confirm: result.confirm ?? []};
     if (demo) session.previewBlocks = result.previewBlocks;
     expires = Date.now() + result.idleRemaining * 1000;
     if (Number.isFinite(result.remaining)) unlock = Date.now() + result.remaining * 1000;
@@ -233,9 +236,9 @@
     const wrongOrder = gridOK && returnOK && values.grid >= values.return;
     const totalOK = validLimit('maxCharge');
     const acOK = validLimit('maxAC');
-    const exceedsTotal = totalOK && acOK && values.maxAC > values.maxCharge;
-    byId('maxCharge').setAttribute('aria-invalid', String(!totalOK || exceedsTotal));
-    byId('maxAC').setAttribute('aria-invalid', String(!acOK || exceedsTotal));
+    const invalidCurrentOrder = totalOK && acOK && values.maxAC >= values.maxCharge;
+    byId('maxCharge').setAttribute('aria-invalid', String(!totalOK || invalidCurrentOrder));
+    byId('maxAC').setAttribute('aria-invalid', String(!acOK || invalidCurrentOrder));
     byId('cutoff').setAttribute('aria-invalid', String(!cutoffOK));
     byId('grid').setAttribute('aria-invalid', String(!gridOK || wrongOrder));
     byId('return').setAttribute('aria-invalid', String(!returnOK || wrongOrder));
@@ -253,7 +256,7 @@
     }
     if (!totalOK) return 'maxChargeError';
     if (!acOK) return 'maxACError';
-    if (exceedsTotal) return 'currentOrderError';
+    if (invalidCurrentOrder) return 'currentOrderError';
     if (!cutoffOK) return 'cutoffError';
     if (!gridOK || !returnOK || wrongOrder) return 'gridError';
     return timesError;
@@ -521,7 +524,12 @@
     edited();
   });
 
-  function reviewRouting(edits, exporting) {
+  function needsChargingReview(edits) {
+    const charging = demo ? scenario.value === 'charging' : session.charging;
+    return charging && Object.keys(edits).some(name => chargingSettings.has(name));
+  }
+
+  function reviewChanges(edits, routingChange, chargingChange) {
     const list = byId('review-values');
     list.replaceChildren();
     for (const [key, value] of Object.entries(edits)) {
@@ -539,7 +547,9 @@
       list.append(label, pair);
     }
     byId('review-demo').hidden = !demo;
-    byId('review-export').hidden = !exporting;
+    byId('review-charging').hidden = !chargingChange;
+    byId('review-routing').hidden = !routingChange;
+    byId('review-export').hidden = edits.output !== 'PV-Utility-Battery (Grid-Tied PV)' && edits.auxiliaryOutput !== 'SUF';
     review.returnValue = 'cancel';
     return new Promise(resolve => {
       review.addEventListener('close', () => {
@@ -551,10 +561,10 @@
     });
   }
 
-  function confirmChanges(edits, sensitive) {
+  function confirmChanges(edits, sensitive, chargingChange) {
     const names = Object.keys(edits);
-    const exporting = edits.output === 'PV-Utility-Battery (Grid-Tied PV)' || edits.auxiliaryOutput === 'SUF';
-    if (names.some(name => routing.has(name))) return reviewRouting(edits, exporting);
+    const routingChange = names.some(name => routing.has(name));
+    if (routingChange || chargingChange) return reviewChanges(edits, routingChange, chargingChange);
     const lines = names.map(name => t(name) + ' · ' + formatted(name, session.values[name])
       + ' → ' + formatted(name, edits[name]));
     const prompts = [t(demo ? 'demoConfirm' : 'confirmChanges'), lines.join('\n')];
@@ -570,11 +580,17 @@
         || blockedEdits(payload.changes).length || requiresReview()) return render();
     if (demo) payload.scenario = scenario.value;
     const sensitive = Object.keys(payload.changes).filter(name => session.confirm.includes(name));
-    if (!await confirmChanges(payload.changes, sensitive)) return;
+    const chargingChange = needsChargingReview(payload.changes);
+    if (!await confirmChanges(payload.changes, sensitive, chargingChange)) return;
     // The session or inverter state can change while the review is open.
     if (!session || blocked() || byId('save').disabled || session.revision !== payload.revision
         || Date.now() >= expires || blockedEdits(payload.changes).length || requiresReview()) return render();
+    if (chargingChange !== needsChargingReview(payload.changes)) {
+      warning = 'conflict';
+      return render();
+    }
     payload.confirmed = sensitive;
+    if (chargingChange) payload.chargingConfirmed = true;
     generation++;
     saving = busy = true;
     warning = '';

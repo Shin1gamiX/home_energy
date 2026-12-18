@@ -13,8 +13,8 @@ import time
 from urllib.parse import urlsplit
 
 # Share validation and operating rules. The preview never creates an HA connection.
-from management_ha import (ALWAYS_CONFIRM, CHOICES as OPTIONS, CONTROLS, RUNNING_CONFIRM,
-                           operating_restriction, plan)
+from management_ha import (ALWAYS_CONFIRM, CHARGING_ADVISORY, CHARGING_CONTROLS, CHOICES as OPTIONS,
+                           CONTROLS, RUNNING_CONFIRM, needs_charging_review, operating_restriction, plan)
 from preview_connection import energy
 from preview_history import (ATHENS, CACHEABLE_ASSETS, combine_days, preview_body, preview_days,
                              preview_reports, preview_summary, preview_trends)
@@ -74,8 +74,8 @@ def simulated_blocks(scenario):
         warnings = []
         if unsafe and mode == 'Mains':
             warnings.append("Changing this setting while inverter mode is 'Mains' may be unsafe.")
-        if guards['charging_active'] and key in ('charge', 'maxAC', 'maxCharge'):
-            warnings.append('Stop active battery charging before changing this setting.')
+        if guards['charging_active'] and key in CHARGING_CONTROLS:
+            warnings.append(CHARGING_ADVISORY)
         attrs = dict(unsafe_while_running=unsafe, warnings=warnings)
         reason = operating_restriction(key, attrs, guards, mode)
         if reason:
@@ -129,7 +129,10 @@ class Demo:
                 self.sessions[token] = now + IDLE
             if action in ('session', 'activity'):
                 return 200, snapshot(), None
-            if (action != 'save' or set(body) != {'changes', 'revision', 'scenario', 'confirmed'}
+            charging_confirmed = body.get('chargingConfirmed', False)
+            required = {'changes', 'revision', 'scenario', 'confirmed'}
+            if (action != 'save' or set(body) - {'chargingConfirmed'} != required
+                    or type(charging_confirmed) is not bool
                     or type(body['revision']) is not int
                     or not isinstance(body['scenario'], str) or body['scenario'] not in SCENARIOS):
                 return 400, {'error': 'invalid'}, None
@@ -146,6 +149,8 @@ class Demo:
                 return 503, {'error': 'offline'}, None
             if any(key in SCENARIOS[body['scenario']] for key in order):
                 return 409, dict(error='policy', **snapshot()), None
+            if charging_confirmed != needs_charging_review(order, body['scenario'] == 'charging'):
+                return 409, dict(error='conflict', **snapshot()), None
             confirmed = body['confirmed']
             if (not isinstance(confirmed, list) or not all(isinstance(k, str) for k in confirmed)
                     or sorted(confirmed) != sorted(ALWAYS_CONFIRM.intersection(order))):

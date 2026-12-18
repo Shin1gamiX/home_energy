@@ -22,7 +22,10 @@ const fields = [...html.matchAll(/<(?:input|select) [^>]+name="[^"]+"[^>]*>/g)].
 }));
 const nodes = Object.fromEntries(fields.map(field => [field.name, field]));
 nodes.save = {disabled: false};
-for (const name of ['review-export', 'review-demo', 'review-values']) nodes[name] = {replaceChildren() {}, append() {}};
+for (const name of ['review-export', 'review-demo', 'review-values', 'review-routing', 'review-charging']) {
+  assert.ok(html.includes('id="' + name + '"'));
+  nodes[name] = {replaceChildren() {}, append() {}};
+}
 const review = {
   open: false,
   addEventListener(event, callback) { assert.equal(event, 'close'); this.onClose = callback; },
@@ -38,8 +41,8 @@ const values = {
 };
 let submit, accepted = true;
 const sent = [];
-const session = {values, revision: 'a'.repeat(64), confirm: ['cutoff', 'maxAC', 'maxCharge'], blocked: {},
-                 connected: true, writable: true};
+const session = {values, revision: 'a'.repeat(64), confirm: ['cutoff', 'charge', 'maxAC', 'maxCharge'], blocked: {},
+                 connected: true, writable: true, charging: false};
 const context = vm.createContext({
   fields, session, byId: name => nodes[name], settings: {addEventListener(key, fn) { submit = fn; }},
   window: {confirm: () => accepted}, document: {documentElement: {lang: 'en'},
@@ -59,7 +62,7 @@ vm.runInContext([
   section('function read(field)', 'function showSection'),
   section('function validate(values)', 'function showWarning'),
   section('function formatted(', 'function render()'),
-  section('function reviewRouting(', 'function activity()')
+  section('function needsChargingReview(', 'function activity()')
 ].join('\n'), context);
 
 async function testForm() {
@@ -68,7 +71,7 @@ async function testForm() {
   for (const lang of ['en', 'el', 'ru']) {
     context.document.documentElement.lang = lang;
     for (const key of ['currents', 'maxChargeError', 'maxACError', 'currentOrderError', 'cutoffError',
-      'reviewTitle', 'routingRisk', 'reviewDelay', 'keepEditing', 'confirmSave', 'notCharging', 'charging',
+      'reviewTitle', 'routingRisk', 'chargingRisk', 'reviewDelay', 'keepEditing', 'confirmSave', 'notCharging', 'charging',
       'saveCount', 'applied', 'uncertain', 'unsent', 'verifying', 'stopped-connection', 'stopped-timeout',
       'stopped-deadline', 'stopped-policy', 'stopped-changed', 'stopped-unknown']) {
       assert.notEqual(context.t(key), key, lang + ' ' + key);
@@ -78,6 +81,7 @@ async function testForm() {
     [{maxCharge: 9}, 'maxChargeError'], [{maxCharge: 161}, 'maxChargeError'],
     [{maxCharge: 100.5}, 'maxChargeError'], [{maxAC: 101}, 'maxACError'],
     [{maxAC: 9}, 'maxACError'], [{maxAC: ''}, 'maxACError'], [{maxCharge: 20}, 'currentOrderError'],
+    [{maxAC: 100}, 'currentOrderError'], [{maxAC: 30, maxCharge: 30}, 'currentOrderError'],
     [{cutoff: 4}, 'cutoffError'], [{cutoff: 31}, 'cutoffError'], [{cutoff: 10.1}, 'cutoffError'],
     [{cutoff: 25, grid: 25}, 'gridError'], [{grid: 45}, 'gridError']
   ]) {
@@ -85,12 +89,13 @@ async function testForm() {
     assert.equal(context.validate({...values, ...context.changes()}), issue);
     await submit({preventDefault() {}});
   }
+  assert.equal(context.validate({...values, maxAC: 99}), '');
   const limits = {maxCharge: 160, maxAC: 100, cutoff: 30};
   context.populate({...values, ...limits});
   assert.equal(context.validate({...values, ...limits}), '');
   assert.equal(nodes.grid.min, 31);
   assert.equal(nodes.return.min, 32);
-  session.blocked.maxCharge = 'charging';
+  session.blocked.maxCharge = 'fault';
   await submit({preventDefault() {}});
   delete session.blocked.maxCharge;
   context.unlock = Date.now() + 60000;
@@ -119,17 +124,79 @@ async function testForm() {
   assert.deepEqual(sent, [['save', {changes: {grid: 40, return: 50}, revision: session.revision,
                                     confirmed: ['grid', 'return']}]]);
   for (const key of ['output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge']) {
-    const pending = context.confirmChanges({[key]: key === 'auxiliaryOutput' ? 'SUF' : values[key]}, [key]);
+    const pending = context.confirmChanges({[key]: key === 'auxiliaryOutput' ? 'SUF' : values[key]}, [key], false);
     assert.equal(review.open, true);
+    assert.equal(nodes['review-routing'].hidden, false);
+    assert.equal(nodes['review-charging'].hidden, true);
     assert.equal(nodes['review-export'].hidden, key !== 'auxiliaryOutput');
     review.close('cancel');
     assert.equal(await pending, false);
   }
+
+  session.charging = true;
+  session.confirm.push('output');
+  for (const draft of [{charge: 'PV and Utility'}, {maxCharge: 125}, {maxAC: 15},
+    {output: 'PV-Utility-Battery (Grid-Tied PV)', charge: 'PV Priority', maxAC: 50, maxCharge: 120}]) {
+    sent.length = 0;
+    context.populate({...values, ...draft});
+    for (const outcome of ['cancel', 'fault', 'stopped', 'apply']) {
+      const pending = submit({preventDefault() {}});
+      assert.equal(review.open, true);
+      assert.equal(nodes['review-charging'].hidden, false);
+      assert.equal(nodes['review-routing'].hidden, !draft.output);
+      assert.equal(nodes['review-export'].hidden, !draft.output);
+      if (outcome === 'fault') session.blocked[Object.keys(draft)[0]] = 'fault';
+      if (outcome === 'stopped') session.charging = false;
+      review.close(outcome === 'cancel' ? 'cancel' : 'apply');
+      await pending;
+      if (outcome !== 'apply') assert.equal(sent.length, 0);
+      session.blocked = {};
+      session.charging = true;
+      context.warning = '';
+    }
+    assert.deepEqual(sent, [['save', {changes: draft, revision: session.revision,
+      confirmed: fields.map(field => field.name).filter(name => name in draft), chargingConfirmed: true}]]);
+  }
+  sent.length = 0;
+  context.populate({...values, grid: 40});
+  const routingOnly = submit({preventDefault() {}});
+  assert.equal(nodes['review-charging'].hidden, true);
+  review.close('apply');
+  await routingOnly;
+  assert.equal('chargingConfirmed' in sent[0][1], false);
+
+  session.charging = false;
+  context.populate({...values, grid: 40, maxAC: 15});
+  const started = submit({preventDefault() {}});
+  assert.equal(nodes['review-charging'].hidden, true);
+  session.charging = true;
+  review.close('apply');
+  await started;
+  assert.equal(context.warning, 'conflict');
+  assert.equal(sent.length, 1, 'Starting to charge during review needs fresh consent');
+  context.warning = '';
+  session.charging = false;
+  context.demo = true;
+  context.scenario = {value: 'charging'};
+  context.populate({...values, maxAC: 25});
+  const preview = submit({preventDefault() {}});
+  assert.equal(review.open, true);
+  assert.equal(nodes['review-charging'].hidden, false);
+  assert.equal(nodes['review-demo'].hidden, false);
+  review.close('apply');
+  await preview;
+  assert.deepEqual(sent.at(-1), ['save', {changes: {maxAC: 25}, revision: session.revision,
+    confirmed: ['maxAC'], scenario: 'charging', chargingConfirmed: true}]);
+  context.demo = false;
+
   // A delayed report must reconcile only the submitted draft and keep skipped fields visible.
   vm.runInContext(section('function sync(', 'async function refresh('), context);
   const original = {...values, maxAC: 40};
   const draft = {output: 'PV-Utility-Battery', charge: 'PV and Utility', maxAC: 50};
   const snapshot = {...session, authenticated: true, idleRemaining: 800, values: original, remaining: 0};
+  for (const charging of [undefined, 'off', null]) {
+    assert.throws(() => context.sync({...snapshot, charging}, false), /Missing charging state/);
+  }
   context.sync(snapshot, false);
   context.populate({...original, ...draft});
   let dispatches = 0;
@@ -164,6 +231,6 @@ async function testForm() {
   await lost;
   assert.equal(context.session.connected, false);
   assert.deepEqual(states(), ['uncertain'], 'A lost response cannot identify unsent fields');
-  console.log('Management limits, translations, locks, cooldown, confirmation and interrupted saves passed.');
+  console.log('Management limits, translations, locks, cooldown, charging review and interrupted saves passed.');
 }
 testForm().catch(error => { console.error(error); process.exitCode = 1; });

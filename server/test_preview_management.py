@@ -92,22 +92,22 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(fields.limits[key], (*WRITE_LIMITS[key], 1))
         self.assertEqual(fields.options, {key: list(options) for key, options in CHOICES.items()})
 
-    def save(self, changes, revision=0, scenario='online', cookie=None, confirmed=None):
+    def save(self, changes, revision=0, scenario='online', cookie=None, confirmed=None, **extra):
         if confirmed is None:
             confirmed = sorted(ALWAYS_CONFIRM.intersection(changes)) if isinstance(changes, dict) else []
-        body = dict(changes=changes, revision=revision, scenario=scenario, confirmed=confirmed)
+        body = dict(changes=changes, revision=revision, scenario=scenario, confirmed=confirmed, **extra)
         return self.request(API + 'save', body, cookie)[:2]
 
     def test_running_preview_preserves_cutoff_and_requires_explicit_review(self):
         initial = self.login()
         self.assertEqual(initial['previewBlocks']['online'], {'cutoff': 'running'})
         self.assertEqual(initial['previewBlocks']['standby'], {})
-        self.assertEqual(initial['previewBlocks']['charging'], {
-            'cutoff': 'running', 'charge': 'charging', 'maxAC': 'charging', 'maxCharge': 'charging'})
+        self.assertEqual(initial['previewBlocks']['charging'], {'cutoff': 'running'})
         for scenario in ('online', 'charging'):
             self.assertEqual(self.save({'cutoff': 20}, scenario=scenario)[0], 409)
         for key, value in (('charge', 'PV Only'), ('maxCharge', 120), ('maxAC', 40)):
             self.assertEqual(self.save({'grid': 40, key: value}, scenario='charging')[0], 409)
+            self.assertEqual(self.save({key: value}, scenario='charging', chargingConfirmed=1)[0], 400)
         changes = {'output': 'PV-Battery-Utility', 'grid': 40, 'return': 50,
                    'auxiliaryOutput': 'SBU', 'auxiliaryCharge': 'OSO',
                    'outputEnd': '06:00', 'chargeEnd': '07:00'}
@@ -117,6 +117,17 @@ class ManagementTest(unittest.TestCase):
         status, saved = self.save(changes, scenario='charging')
         self.assertEqual((status, saved['remaining']), (200, 60))
         self.assertEqual(saved['values'], initial['values'] | changes)
+
+    def test_charging_preview_accepts_reviewed_changes_and_rejects_equal_limits(self):
+        initial = self.login()
+        draft = dict(maxCharge=110, maxAC=45, charge='PV Only')
+        for invalid in [dict(maxAC=100), dict(maxCharge=30), dict(maxCharge=40, maxAC=40)]:
+            self.assertEqual(self.save(invalid, scenario='charging', chargingConfirmed=True)[0], 400)
+        self.assertEqual(self.save(draft, scenario='charging', chargingConfirmed=True, confirmed=[])[0], 400)
+        self.assertEqual(self.session(), initial)
+        status, saved = self.save(draft, scenario='charging', chargingConfirmed=True)
+        self.assertEqual((status, saved['remaining']), (200, 60))
+        self.assertEqual(saved['values'], initial['values'] | draft)
 
     def test_authentication_and_logout(self):
         self.assertEqual(self.session(), {'authenticated': False})
@@ -165,7 +176,7 @@ class ManagementTest(unittest.TestCase):
 
     def test_limit_minima_and_cooldown(self):
         self.login()
-        changes = {'cutoff': 5, 'maxCharge': 10, 'maxAC': 10}
+        changes = {'cutoff': 5, 'maxCharge': 11, 'maxAC': 10}
         status, snapshot = self.save(changes, scenario='standby')
         self.assertEqual(status, 200)
         self.assertEqual(snapshot['values'], DEFAULTS | PROTECTED | changes)
@@ -226,7 +237,7 @@ class ManagementTest(unittest.TestCase):
         initial = self.login()['values']
         for revision, (changes, first) in enumerate((
                 ({'grid': 40}, {}), ({'grid': 50, 'return': 60}, {'return': 60}),
-                ({'maxCharge': 10, 'maxAC': 10}, {'maxAC': 10}))):
+                ({'maxCharge': 11, 'maxAC': 10}, {'maxAC': 10}))):
             status, result = self.save(changes, revision, 'partial')
             self.assertEqual((status, result['applied'], result['remaining']), (409, list(first), 60))
             initial.update(first)
