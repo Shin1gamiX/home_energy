@@ -1,0 +1,46 @@
+/* Keep the gallery separate from the login form and the editor. */
+#signin, #editor { display: none !important; }
+.signin-gallery {
+  max-width: 736px;
+  margin: clamp(24px, 5vh, 60px) auto;
+  text-align: center;
+}
+.signin-gallery h1 {
+  margin: 0;
+  font-size: clamp(26px, 4vw, 36px);
+  line-height: 1.15;
+  letter-spacing: -.04em;
+}
+.signin-gallery > p {
+  max-width: 520px;
+  margin: 12px auto 28px;
+  color: var(--theme-muted);
+  font-size: 15px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+.signin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 20px;
+}
+.signin-grid .auth-state {
+  position: relative;
+  background: var(--theme-surface);
+  border: var(--edge);
+  border-radius: 22px;
+  box-shadow: 0 6px 24px #09291e08;
+}
+.signin-grid .auth-state button {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.signin-grid .auth-state button:is(:hover, :focus-visible) {
+  background: transparent;
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}

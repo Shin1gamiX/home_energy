@@ -26,6 +26,7 @@ ASSETS = CACHEABLE_ASSETS | {
     'themes/theme-loader.js', 'themes/schedule.js', 'themes/christmas/theme.css',
     'themes/christmas/theme.js', 'assets/solar-home.webp',
     'management.html', 'management.css', 'management.js', 'management-i18n.js',
+    'preview/management-signin.js', 'preview/management-signin.css',
 }
 TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.webp': 'image/webp'}
 API = '/api/preview/'
@@ -249,6 +250,11 @@ class Preview(BaseHTTPRequestHandler):
         if not self.valid_host():
             return self.reply(403, {'error': 'host'})
         route = urlsplit(self.path).path
+        if route == '/signin-preview':
+            body = preview_html(ROOT / 'management.html')
+            body = body.replace(b'<head>', b'<head><script src="/preview/management-signin.js"></script>')
+            body = body.replace(b'</head>', b'<link rel="stylesheet" href="/preview/management-signin.css"></head>')
+            return self.reply(200, body, content_type='text/html')
         if route == '/management-demo.js':
             script = 'window.managementDemo = Object.freeze(' + json.dumps(LOGIN) + ');'
             return self.reply(200, script.encode(), content_type='text/javascript')

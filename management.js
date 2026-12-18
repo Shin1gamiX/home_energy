@@ -4,6 +4,7 @@
   const byId = id => document.getElementById(id);
   const t = window.managementText;
   const login = byId('login');
+  const signInStatus = byId('signin-status');
   const settings = byId('settings');
   const review = byId('route-review');
   const routing = new Set(['output', 'grid', 'return', 'auxiliaryOutput', 'auxiliaryCharge']);
@@ -72,6 +73,7 @@
       if (response.status === 429 && action === 'login') return {error: 'throttled'};
       const result = await response.json();
       if (!result || (!response.ok && !result.error)) throw new Error('Unexpected response');
+      if (action === 'login' && !response.ok && response.status !== 401) throw new Error('Sign-in unavailable');
       return result;
     } finally {
       clearTimeout(timer);
@@ -108,6 +110,7 @@
   }
 
   function showLogin(error = '') {
+    if (signInStatus?.open && signInStatus.dataset.state !== 'pending') signInStatus.close();
     if (review.open) review.close('cancel');
     byId('review-values').replaceChildren();
     generation++;
@@ -439,9 +442,50 @@
     field.type = field.type === 'password' ? 'text' : 'password';
     updateLogin();
   });
+  let dismissTimer;
+  function showSignInStatus(state) {
+    // A page loaded across a release can still have the previous login form.
+    if (!signInStatus?.showModal) return;
+    clearTimeout(dismissTimer);
+    signInStatus.dataset.state = state;
+    for (const card of signInStatus.querySelectorAll('.auth-state')) {
+      card.hidden = card.dataset.state !== state;
+    }
+    if (state === 'denied') {
+      const reason = signInStatus.querySelector('.auth-state[data-state=denied] p');
+      reason.dataset.copy = loginError === 'throttled' ? 'throttled' : 'signinRetry';
+      reason.textContent = t(reason.dataset.copy);
+    }
+    if (!signInStatus.open) signInStatus.showModal();
+    // The full two seconds start at the result, regardless of network latency.
+    if (state !== 'pending') dismissTimer = setTimeout(() => signInStatus.close(), 2000);
+  }
+
+  signInStatus?.addEventListener('cancel', event => {
+    if (signInStatus.dataset.state === 'pending') event.preventDefault();
+  });
+  signInStatus?.addEventListener('click', event => {
+    if (event.target !== signInStatus || signInStatus.dataset.state === 'pending') return;
+    const {left, top, right, bottom} = signInStatus.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+      signInStatus.close();
+    }
+  });
+  signInStatus?.addEventListener('close', () => {
+    if (signInStatus.open) return;
+    clearTimeout(dismissTimer);
+    const target = session ? byId('editor').querySelector('h1') : byId('username');
+    target.focus({preventScroll: true});
+  });
+
+  window.addEventListener('languagechange', translate);
+  translate();
+  // The local gallery shares the dialog, but never starts a session or polls the API.
+  if (demo && window.previewSignIn) return window.previewSignIn(showSignInStatus);
+
   login.addEventListener('submit', async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || signInStatus?.open) return;
     const username = byId('username').value;
     const password = byId('password').value;
     const code = byId('code').value;
@@ -456,6 +500,7 @@
     }
     generation++;
     busy = byId('submit-login').disabled = true;
+    showSignInStatus('pending');
     try {
       const pending = request('login', {username, password, code});
       byId('password').value = byId('code').value = '';
@@ -463,13 +508,19 @@
       loginError = '';
       updateLogin();
       const result = await pending;
-      if (result.error === 'throttled') return showLogin('throttled');
-      if (!result.authenticated) return showLogin(result.error === 'credentials' ? 'credentials' : 'unreachable');
-      lastActivity = Date.now();
-      sync(result, false);
-      channel?.postMessage('session');
+      if (result.error === 'credentials' || result.error === 'throttled') {
+        showLogin(result.error);
+        showSignInStatus('denied');
+      } else {
+        if (result.authenticated !== true || result.error) throw new Error('Sign-in unavailable');
+        lastActivity = Date.now();
+        sync(result, false);
+        channel?.postMessage('session');
+        showSignInStatus('granted');
+      }
     } catch {
       showLogin('unreachable');
+      showSignInStatus('unavailable');
     } finally {
       busy = byId('submit-login').disabled = false;
       render();
@@ -649,7 +700,6 @@
   if (channel) channel.onmessage = event => {
     if (event.data === 'session' || session?.connected) refresh();
   };
-  window.addEventListener('languagechange', translate);
   window.addEventListener('pagehide', event => {
     // History navigation can restore an old document after sign-out in another tab.
     if (!event.persisted || busy) return;
@@ -677,6 +727,5 @@
     }
   }, 500);
 
-  translate();
   refresh();
 })();

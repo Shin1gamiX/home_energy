@@ -105,6 +105,71 @@ body.management-page {
 .management-page .invalid { color: var(--theme-danger); margin-top: 12px; font-size: 14px; }
 .management-page #submit-login { margin-top: 26px; width: 100%; min-height: 48px; }
 
+/* Sign-in feedback */
+#signin-status {
+  width: min(356px, calc(100vw - 32px));
+  margin: auto;
+  padding: 0;
+  background: var(--theme-surface);
+  color: var(--theme-text);
+  border: var(--edge);
+  border-radius: 22px;
+  box-shadow: 0 20px 70px #041e1940;
+}
+#signin-status::backdrop {
+  background: #051d1966;
+  backdrop-filter: blur(6px);
+}
+.management-page .auth-state {
+  --signal: var(--theme-accent);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 236px;
+  padding: 32px 22px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.management-page .auth-state[data-state=granted] { --signal: #12845a; }
+:root[data-theme=dark] .auth-state[data-state=granted] { --signal: #68dda0; }
+.auth-state[data-state=denied] { --signal: var(--theme-danger); }
+.auth-state[data-state=unavailable] { --signal: var(--theme-solar); }
+.management-page .auth-state svg {
+  width: 66px;
+  height: 66px;
+  stroke: var(--signal);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.75;
+  fill: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--signal) 11%, transparent);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--signal) 5%, transparent);
+}
+.auth-state .auth-mark { stroke-width: 4; }
+.management-page .auth-state h2 {
+  margin: 24px 0 6px;
+  color: var(--theme-text);
+  font-size: 23px;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+}
+.management-page .auth-state p {
+  margin: 0;
+  color: var(--theme-muted);
+  font-size: 15px;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .auth-spin { transform-origin: center; animation: auth-spin .9s linear infinite; }
+  .auth-mark { stroke-dasharray: 1; animation: auth-draw .28s ease-out; }
+  #signin-status[open] .auth-state { animation: auth-in .16s ease-out; }
+}
+@keyframes auth-spin { to { transform: rotate(1turn); } }
+@keyframes auth-draw { from { stroke-dashoffset: 1; } }
+@keyframes auth-in { from { opacity: 0; transform: translateY(4px); } }
+
 /* Settings navigation */
 .management-page .editor { max-width: 1120px; margin: 36px auto 16px; }
 .management-page .editor-title, .management-page .panel-top {

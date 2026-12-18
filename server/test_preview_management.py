@@ -82,6 +82,22 @@ class ManagementTest(unittest.TestCase):
     def session(self):
         return self.request(API + 'session')[1]
 
+    def test_signin_gallery_shares_dialog_without_starting_a_session(self):
+        status, gallery, cookie = self.request('/signin-preview?lang=el&theme=dark')
+        self.assertEqual(status, 200)
+        self.assertIsNone(cookie)
+        form = self.request('/management.html')[1]
+        for asset in (b'/preview/management-signin.js', b'/preview/management-signin.css'):
+            self.assertIn(asset, gallery)
+            self.assertNotIn(asset, form)
+            self.assertEqual(self.request(asset.decode())[0], 200)
+        for body in (gallery, form):
+            dialog = body.split(b'<dialog id="signin-status"', 1)[1].split(b'</dialog>', 1)[0]
+            self.assertNotIn(b'<button', dialog)
+            for state in (b'pending', b'granted', b'denied', b'unavailable'):
+                self.assertEqual(dialog.count(b'data-state="' + state + b'"'), 1)
+        self.assertFalse(self.session()['authenticated'])
+
     def test_form_matches_server_choices_and_protected_values(self):
         fields = FormFields()
         fields.feed(self.request('/management.html')[1].decode('utf-8'))
