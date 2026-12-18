@@ -18,12 +18,13 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from management_auth import Auth, Throttled, load_credentials, read_private
-from management_ha import HomeAssistant, Unavailable, plan
+from management_ha import HomeAssistant, Unavailable, WRITE_TIMEOUT, WriteNotSent, WriteTimeout, plan
 
 API = '/api/management/'
 COOKIE = '__Host-homeenergy-management'
 COOLDOWN = 60
-SAVE_BUDGET = 72
+# A 9 s preflight plus dispatch must fit the 112 s proxy and 115 s browser limits.
+SAVE_BUDGET = 96
 STATE = Path('/var/lib/homeenergy-management')
 ACTIONS = {'login', 'logout', 'activity', 'session', 'save'}
 
@@ -144,39 +145,54 @@ class Management:
 
     def _dispatch(self, token, current, keys, changes, confirmed):
         deadline = time.monotonic() + SAVE_BUDGET
-        applied = []
-        interrupted = False
+        attempted = []
+        reason = None
         connected = True
         try:
             for key in keys:
                 if (key in current.blocked or (key in current.confirm and key not in confirmed)
-                        or not self.auth.session(token) or time.monotonic() >= deadline):
-                    interrupted = True
+                        or not self.auth.session(token)):
+                    reason = 'policy'
+                    break
+                # Don't start a new operation with only a fraction of its normal timeout.
+                if deadline - time.monotonic() < WRITE_TIMEOUT:
+                    reason = 'deadline'
                     break
                 expected = current.values | {key: changes[key]}
-                self.ha.apply_one(key, changes[key], deadline)
+                attempted.append(key)
+                try:
+                    self.ha.apply_one(key, changes[key], deadline)
+                except WriteNotSent:
+                    attempted.pop()
+                    raise
+                except WriteTimeout:
+                    # The action can outlive the HTTP request. Reconcile once, read-only.
+                    # Even a match here must not trigger the next write.
+                    reason = 'timeout'
+                    current = self.ha.snapshot(min(deadline, time.monotonic() + 9))
+                    break
                 # Revalidate protections and all settings after each non-atomic HA action.
                 current = self.ha.snapshot(deadline)
-                if current.values[key] == changes[key]:
-                    applied.append(key)
                 if current.values != expected:
-                    interrupted = True
+                    reason = 'changed'
                     break
         except Unavailable:
-            interrupted = True
+            reason = 'connection'
             connected = False
         finally:
             self._finish()
         # A later action can also change an earlier field. Check the last complete snapshot.
-        applied = [key for key in applied if current.values[key] == changes[key]]
+        applied = [key for key in attempted if current.values[key] == changes[key]]
         # Never log submitted values, credentials, cookies, or HA response bodies.
-        event = 'interrupted' if interrupted else 'confirmed'
+        event = f'interrupted ({reason})' if reason else 'confirmed'
         print(f'Management save {event}, {len(applied)} of {len(keys)} verified', flush=True)
         result = self._view(token, current, connected)
         if not result['authenticated']:
             return 401, result
-        if interrupted:
-            return 409, dict(result, error='partial', applied=applied)
+        if reason:
+            return 409, dict(result, error='partial', reason=reason, applied=applied,
+                             unconfirmed=[key for key in attempted if key not in applied],
+                             unsent=keys[len(attempted):])
         return 200, result
 
 

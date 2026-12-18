@@ -64,11 +64,21 @@ GUARDS = ('configuration_safe_mode', 'remote_control_enabled', 'battery_connecte
           'thermal_warning_active', 'load_protection_active')
 CLOCK = 'sensor.' + MONITOR + 'inverter_time'
 MODE = 'sensor.' + MONITOR + 'operating_mode'
+WRITE_TIMEOUT = 30
+READBACK_TIMEOUT = 20
 HHMM = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 
 
 class Unavailable(Exception):
     """Missing, stale, inconsistent, or unconfirmed device state."""
+
+
+class WriteNotSent(Unavailable):
+    """The health or time check failed before dispatch."""
+
+
+class WriteTimeout(Unavailable):
+    """HA may still complete the submitted command."""
 
 
 def entity(key):
@@ -298,9 +308,13 @@ class HomeAssistant:
         self.connection = connection
 
     def _request(self, method, path, deadline, body=None):
-        timeout = min(deadline - time.monotonic(), 12 if body else 3)
+        now = time.monotonic()
+        deadline = min(deadline, now + (WRITE_TIMEOUT if method == 'POST' else 3))
+        timeout = deadline - now
         if timeout <= 0:
-            raise Unavailable()
+            if method == 'POST':
+                raise WriteNotSent()
+            raise TimeoutError()
         conn = self.connection('127.0.0.1', 8123, timeout=timeout)
         try:
             headers = {'Authorization': 'Bearer ' + self._token, 'Content-Type': 'application/json'}
@@ -309,6 +323,8 @@ class HomeAssistant:
             if response.status != 200 or response.headers.get_content_type() != 'application/json':
                 raise Unavailable()
             raw = response.read(262145)
+            if time.monotonic() >= deadline:
+                raise TimeoutError()
             if len(raw) > 262144:
                 raise Unavailable()
             return json.loads(raw)
@@ -336,17 +352,23 @@ class HomeAssistant:
         path, data = service_call(key, value)
         try:
             check_health(self.health(), time.time())
+        except (Unavailable, *READ_FAILURES) as exc:
+            raise WriteNotSent() from exc
+        try:
             response = self._request('POST', path, deadline, data)
             if not isinstance(response, list):
                 raise Unavailable()
             # A completed HA action alone does not establish the resulting state.
-            end = min(deadline, time.monotonic() + 8)
+            end = min(deadline, time.monotonic() + READBACK_TIMEOUT)
             while time.monotonic() < end:
+                check_health(self.health(), time.time())
                 record = self._state(entity(key), end)
                 if (record['attributes'].get('register') == ALL[key][2]
                         and decode(key, record['state']) == value):
                     return
-                time.sleep(.4)
-            raise Unavailable()
+                time.sleep(max(0, min(.5, end - time.monotonic())))
+            raise WriteTimeout()
+        except TimeoutError as exc:
+            raise WriteTimeout() from exc
         except READ_FAILURES as exc:
             raise Unavailable() from exc

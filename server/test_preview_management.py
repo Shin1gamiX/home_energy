@@ -205,7 +205,22 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(result['values'], self.session()['values'])
         self.assertEqual((result['values']['grid'], result['values']['return']), (35, 50))
         self.assertEqual((result['revision'], result['remaining']), (1, 60))
+        self.assertEqual((result['reason'], result['connected']), ('connection', False))
+        self.assertEqual((result['unconfirmed'], result['unsent']), (['grid'], []))
         self.assertEqual(self.save({'grid': 40}, 1)[0], 429)
+
+    def test_timeout_and_disconnect_distinguish_skipped_priorities(self):
+        self.login()
+        for revision, scenario in enumerate(('timeout', 'partial')):
+            self.server.demo.values.update(maxAC=40, charge='PV Only', output='PV-Battery-Utility')
+            draft = dict(maxAC=50, charge='PV and Utility', output='PV-Utility-Battery')
+            status, result = self.save(draft, revision, scenario)
+            self.assertEqual((status, result['applied']), (409, ['maxAC']))
+            self.assertEqual(result['unconfirmed'], ['charge'] if scenario == 'partial' else [])
+            self.assertEqual(result['unsent'], ['output'] if scenario == 'partial' else ['charge', 'output'])
+            self.assertEqual(self.session()['values']['maxAC'], 50)
+            self.assertEqual(self.session()['values']['charge'], 'PV Only')
+            self.now += 60
 
     def test_partial_never_confirms_single_or_invalid_intermediate_change(self):
         initial = self.login()['values']

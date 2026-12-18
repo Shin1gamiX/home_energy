@@ -416,7 +416,7 @@ class TransportTests(unittest.TestCase):
                     self.health['health']['checks'][name].update(bad)
                     with self.assertRaises(ha.Unavailable):
                         self.adapter.snapshot(8)
-                    with self.assertRaises(ha.Unavailable):
+                    with self.assertRaises(ha.WriteNotSent):
                         self.adapter.apply_one('grid', 40, 8)
         for bad in ({'status': 'partial'}, {'status': 'stale'}, {'updated_at': self.now - 91},
                     {'generated_at': self.now - 91}, {'health': {}}, {'updated_at': None}):
@@ -454,9 +454,28 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ha.Unavailable):
             self.adapter.apply_one('grid', 40, 2)
 
+    def test_slow_state_publication_after_success_only_polls_for_confirmation(self):
+        def delayed_publication(seconds):
+            self.advance(seconds)
+            if self.clock.monotonic() >= 15.42:
+                self.states[ha.entity('maxAC')]['state'] = '50.0'
+
+        self.clock.sleep.side_effect = delayed_publication
+        self.adapter.apply_one('maxAC', 50, 96)
+        self.assertGreaterEqual(self.clock.monotonic(), 15.42)
+        self.assertLessEqual(self.clock.monotonic(), 20)
+        self.assertEqual(self.transport.call_args_list[0].kwargs['timeout'], 30)
+        self.assertEqual(self.calls[0][0], 'POST')
+        self.assertGreater(len(self.calls), 2)
+        for request in self.transport.call_args_list[1:]:
+            self.assertLessEqual(request.kwargs['timeout'], 3)
+        for call in self.calls[1:]:
+            self.assertEqual(call, ('GET', '/api/states/' + ha.entity('maxAC'), None))
+
     def test_unconfirmed_write_never_reposts(self):
-        with self.assertRaises(ha.Unavailable):
+        with self.assertRaises(ha.WriteTimeout):
             self.adapter.apply_one('grid', 40, 3)
+        self.assertEqual(self.transport.call_args_list[0].kwargs['timeout'], 3)
         self.assertEqual(sum(method == 'POST' for method, _, _ in self.calls), 1)
         self.assertGreater(len(self.calls), 1)
 

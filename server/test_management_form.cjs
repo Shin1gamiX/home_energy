@@ -15,7 +15,7 @@ function section(start, end) {
   return source.slice(offset, next);
 }
 
-const fields = [...html.matchAll(/<input [^>]+name="[^"]+"[^>]*>/g)].map(([tag]) => ({
+const fields = [...html.matchAll(/<(?:input|select) [^>]+name="[^"]+"[^>]*>/g)].map(([tag]) => ({
   ...Object.fromEntries([...tag.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, value])),
   get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); },
   setAttribute(name, value) { this[name] = value; }
@@ -31,6 +31,7 @@ const review = {
   close(value) { this.returnValue = value; this.open = false; this.onClose(); }
 };
 const values = {
+  output: 'PV-Battery-Utility', charge: 'PV Only', buzzer: 'Beeps Off',
   maxCharge: 100, maxAC: 30.5, cutoff: 10, grid: 35, return: 45,
   auxiliaryOutput: 'OFF', auxiliaryCharge: 'OFF', outputStart: '00:00', outputEnd: '00:00',
   chargeStart: '00:00', chargeEnd: '00:00', backlight: true, autoReturn: true
@@ -45,7 +46,7 @@ const context = vm.createContext({
     createElement() { return {append() {}, setAttribute() {}}; }},
   review, expires: Date.now() + 600000,
   render() {}, sync() {}, channel: null, generation: 0, busy: false, saving: false, saved: false,
-  checkingExpiry: false, reconnecting: false, warning: '', unlock: 0, demo: false,
+  checkingExpiry: false, reconnecting: false, warning: '', outcome: null, unlock: 0, demo: false,
   async request(action, payload) {
     sent.push([action, JSON.parse(JSON.stringify(payload))]);
     return {authenticated: true, values};
@@ -67,7 +68,9 @@ async function testForm() {
   for (const lang of ['en', 'el', 'ru']) {
     context.document.documentElement.lang = lang;
     for (const key of ['currents', 'maxChargeError', 'maxACError', 'currentOrderError', 'cutoffError',
-      'reviewTitle', 'routingRisk', 'reviewDelay', 'keepEditing', 'confirmSave', 'notCharging', 'charging']) {
+      'reviewTitle', 'routingRisk', 'reviewDelay', 'keepEditing', 'confirmSave', 'notCharging', 'charging',
+      'saveCount', 'applied', 'uncertain', 'unsent', 'verifying', 'stopped-connection', 'stopped-timeout',
+      'stopped-deadline', 'stopped-policy', 'stopped-changed', 'stopped-unknown']) {
       assert.notEqual(context.t(key), key, lang + ' ' + key);
     }
   }
@@ -122,6 +125,45 @@ async function testForm() {
     review.close('cancel');
     assert.equal(await pending, false);
   }
-  console.log('Management draft limits, translations, safety locks, cooldown and confirmation payload passed.');
+  // A delayed report must reconcile only the submitted draft and keep skipped fields visible.
+  vm.runInContext(section('function sync(', 'async function refresh('), context);
+  const original = {...values, maxAC: 40};
+  const draft = {output: 'PV-Utility-Battery', charge: 'PV and Utility', maxAC: 50};
+  const snapshot = {...session, authenticated: true, idleRemaining: 800, values: original, remaining: 0};
+  context.sync(snapshot, false);
+  context.populate({...original, ...draft});
+  let dispatches = 0;
+  context.request = async () => {
+    dispatches++;
+    return {...snapshot, error: 'partial', reason: 'timeout', applied: [], unconfirmed: ['maxAC'],
+            unsent: ['charge', 'output'], remaining: 60};
+  };
+  const save = submit({preventDefault() {}});
+  review.close('apply');
+  await save;
+  const states = () => Array.from(context.saveRows(), row => row[0]);
+  assert.deepEqual(states(), ['uncertain', 'unsent', 'unsent']);
+  const latest = {...snapshot, values: {...original, maxAC: 50}, revision: 'b'.repeat(64)};
+  context.sync({...latest, connected: false, values: undefined}, true);
+  assert.equal(context.session.connected, false);
+  assert.deepEqual(states(), ['uncertain', 'unsent', 'unsent']);
+  context.sync(latest, true);
+  assert.equal(context.warning, 'interrupted');
+  assert.deepEqual(states(), ['applied', 'unsent', 'unsent']);
+  assert.deepEqual({...context.changes()}, {output: draft.output, charge: draft.charge});
+  await submit({preventDefault() {}});
+  assert.equal(dispatches, 1, 'An explicit review is still required after cooldown');
+  context.sync({...latest, revision: 'c'.repeat(64), values: {...latest.values, charge: draft.charge}}, true);
+  assert.deepEqual(states(), ['applied', 'unsent', 'unsent'], 'An external change is not our write');
+  assert.deepEqual(Object.keys(context.changes()), ['output']);
+  context.outcome = null;
+  context.warning = '';
+  context.request = async () => { throw new Error('Lost browser response'); };
+  const lost = submit({preventDefault() {}});
+  review.close('apply');
+  await lost;
+  assert.equal(context.session.connected, false);
+  assert.deepEqual(states(), ['uncertain'], 'A lost response cannot identify unsent fields');
+  console.log('Management limits, translations, locks, cooldown, confirmation and interrupted saves passed.');
 }
 testForm().catch(error => { console.error(error); process.exitCode = 1; });

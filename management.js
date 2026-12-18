@@ -51,14 +51,14 @@
   let saved = false;
   let warning = '';
   let loginError = '';
-  let confirmed = [];
+  let outcome = null;
   let generation = 0;
   let lastActivity = 0;
   let lastTick = 0;
 
   async function request(action, data) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), action === 'save' ? 90000 : 15000);
+    const timer = setTimeout(() => controller.abort(), action === 'save' ? 115000 : 15000);
     const headers = demo ? {} : {'X-Management-Request': '1'};
     if (data) headers['Content-Type'] = 'application/json';
     try {
@@ -114,7 +114,7 @@
     saved = false;
     unlock = expires = 0;
     warning = '';
-    confirmed = [];
+    outcome = null;
     loginError = error;
     login.reset();
     settings.reset();
@@ -147,7 +147,7 @@
     const firstReading = !session?.values;
     const edits = keepDraft ? changes() : {};
     const changed = session?.values && result.revision !== session.revision;
-    const connected = Boolean(demo) || result.connected === true;
+    const connected = demo ? result.connected !== false : result.connected === true;
     const writable = Boolean(demo) || result.writable === true;
     if (!(result.idleRemaining > 0) || (connected && !result.values)) throw new Error('Missing session data');
     // Keep an existing draft visible, but locked, until the inverter can be read again.
@@ -161,6 +161,15 @@
       populate({...values, ...edits});
       saved = false;
       warning = (changed || result.error === 'conflict') && Object.keys(changes()).length ? 'conflict' : '';
+    }
+    // Keep the original request separate from the editable draft. A delayed
+    // reading can verify a write, but can never prove we sent a skipped command.
+    if (outcome) {
+      if (connected) {
+        outcome.applied = Object.keys(outcome.requested).filter(key =>
+          !outcome.unsent.includes(key) && values[key] === outcome.requested[key]);
+      }
+      warning = 'interrupted';
     }
     if (connected && ['unreachable', 'disconnected', 'noData', 'otherSave'].includes(warning)) warning = '';
     if (!connected && !warning) warning = 'noData';
@@ -183,24 +192,20 @@
       if (attempt !== generation) return;
       if (result.error === 'session' || result.authenticated === false) return showLogin(session ? 'expired' : '');
       if (!result.authenticated) throw new Error('Session unavailable');
-      const verifying = warning === 'unknown';
       sync(result, true);
-      if (verifying && session.connected) {
-        warning = Object.keys(changes()).length ? 'conflict' : '';
-        render();
-      }
     } catch {
       if (attempt !== generation) return;
       if (!session) return showLogin('unreachable');
       if (expires <= Date.now()) return showLogin('expired');
       session.connected = false;
-      if (!['unknown', 'interrupted'].includes(warning)) warning = 'unreachable';
+      if (!outcome) warning = 'unreachable';
       render();
     }
   }
 
   async function reconnect() {
     if (reconnecting || busy) return;
+    if (demo && !session.connected) scenario.value = 'online';
     reconnecting = true;
     render();
     try {
@@ -256,45 +261,77 @@
 
   const secondsLeft = () => Math.max(0, Math.ceil((unlock - Date.now()) / 1000));
   const blocked = () => busy || checkingExpiry || reconnecting || !session?.writable
-    || !session.connected || secondsLeft() > 0 || ['unknown', 'otherSave'].includes(warning);
+    || !session.connected || secondsLeft() > 0 || warning === 'otherSave';
 
-  const requiresReview = () => ['interrupted', 'conflict'].includes(warning);
+  const requiresReview = () => Boolean(outcome) || warning === 'conflict';
   const blockedEdits = edits => Object.keys(edits).filter(name => session.blocked[name]);
+
+  function saveRows() {
+    const {requested, applied, unsent} = outcome;
+    const uncertain = Object.keys(requested).filter(key => !applied.includes(key) && !unsent.includes(key));
+    return [['applied', applied], ['uncertain', uncertain], ['unsent', unsent]].flatMap(
+      ([status, keys]) => keys.map(key => [status, t(status), t(key), formatted(key, requested[key])]));
+  }
 
   function showWarning(problem, edits) {
     const box = byId('warning');
     box.hidden = !problem;
-    const lines = problem ? [t(problem).replace('{cutoff}', edits.cutoff ?? session.values.cutoff)] : [];
-    const pending = Object.keys(edits);
-    if (problem === 'interrupted') {
-      if (confirmed.length) lines.push(t('applied') + ' · ' + confirmed.map(t).join(', '));
-      if (pending.length) lines.push(t('uncertain') + ' · ' + pending.map(t).join(', '));
-    }
+    const rows = outcome ? saveRows() : [];
+    const lines = [];
+    if (outcome) {
+      lines.push(t('saveCount').replace('{count}', outcome.applied.length).replace('{total}', rows.length));
+      const reason = !session.connected && outcome.reason !== 'unknown' ? 'connection' : outcome.reason;
+      lines.push(t('stopped-' + reason));
+      if (session.connected && blockedEdits(edits).length) lines.push(t('policy'));
+    } else if (problem) lines.push(t(problem).replace('{cutoff}', edits.cutoff ?? session.values.cutoff));
     if (problem === 'policy') lines.push(blockedEdits(edits).map(t).join(', '));
     if (problem === 'conflict') {
-      for (const name of pending) {
-        lines.push(t(name) + ' · ' + formatted(name, session.values[name]) + ' → ' + formatted(name, edits[name]));
+      for (const name of Object.keys(edits)) {
+        lines.push(t(name), t('previousValue') + ' · ' + formatted(name, session.values[name]),
+          t('nextValue') + ' · ' + formatted(name, edits[name]));
       }
     }
     const message = lines.join('\n');
-    const retry = !session.connected || ['unknown', 'unreachable', 'otherSave'].includes(problem);
+    const retry = !session.connected || ['unreachable', 'otherSave'].includes(problem);
     const review = !retry && requiresReview() && problem === warning;
-    const signature = JSON.stringify([message, retry, review, reconnecting]);
+    const signature = JSON.stringify([message, rows, retry, review, reconnecting]);
     if (box.dataset.message === signature) return;
     box.dataset.message = signature;
-    box.textContent = message;
-    if (retry || review) {
+    box.classList.toggle('save-result', Boolean(outcome));
+    box.replaceChildren();
+    if (outcome) {
+      const heading = document.createElement('strong');
+      heading.textContent = lines[0];
+      const detail = document.createElement('div');
+      detail.textContent = lines.slice(1).join(' ');
+      const list = document.createElement('ul');
+      for (const [status, label, name, value] of rows) {
+        const row = document.createElement('li');
+        const state = document.createElement('strong');
+        state.className = status;
+        state.textContent = label;
+        const field = document.createElement('span');
+        field.textContent = name + ' · ' + value.replace(/ A$/, '\u00a0A');
+        row.append(state, field);
+        list.append(row);
+      }
+      box.append(heading, detail, list);
+    } else box.textContent = message;
+    function addAction(label, handler) {
       const action = document.createElement('button');
       action.type = 'button';
       action.className = 'text-action';
       action.disabled = reconnecting;
-      action.textContent = t(retry ? 'reconnect' : 'reviewed');
-      action.addEventListener('click', retry ? reconnect : () => {
-        warning = '';
-        render();
-      });
+      action.textContent = t(label);
+      action.addEventListener('click', handler);
       box.append(action);
     }
+    if (retry || rows.some(([status]) => status === 'uncertain')) addAction('reconnect', reconnect);
+    if (review) addAction('reviewed', () => {
+      outcome = null;
+      warning = '';
+      render();
+    });
   }
 
   function formatted(key, value) {
@@ -332,7 +369,8 @@
       scenario.disabled = busy;
       session.blocked = session.previewBlocks[scenario.value];
     }
-    const mode = !session.connected ? 'offline' : demo ? scenario.value : 'online';
+    const previewMode = demo && ['charging', 'standby', 'offline'].includes(scenario.value);
+    const mode = !session.connected ? 'offline' : previewMode ? scenario.value : 'online';
     byId('connection').dataset.mode = mode;
     byId('connection').querySelector('span').textContent = t(mode);
     for (const field of fields) {
@@ -361,9 +399,9 @@
     byId('save').disabled = locked || !dirty || Boolean(invalid) || restricted || requiresReview();
     if (review.open && byId('save').disabled) review.close('cancel');
     byId('save').textContent = t(saving ? 'saving' : 'save');
-    byId('cancel').disabled = !dirty || busy || reconnecting || warning === 'unknown';
+    byId('cancel').disabled = !dirty || busy || reconnecting || (Boolean(outcome) && !session.connected);
     const status = byId('status');
-    let message = t(dirty ? 'dirty' : !session.writable ? 'readOnly' : saved ? 'saved' : 'clean');
+    let message = t(saving ? 'verifying' : dirty ? 'dirty' : !session.writable ? 'readOnly' : saved ? 'saved' : 'clean');
     if (lastTick) {
       const clock = Math.floor(lastTick / 60) + ':' + String(lastTick % 60).padStart(2, '0');
       message += ' · ' + t('cooldown') + ' ' + clock;
@@ -371,7 +409,7 @@
     status.setAttribute('aria-live', lastTick && lastTick < 60 ? 'off' : 'polite');
     if (status.textContent !== message) status.textContent = message;
     status.classList.toggle('success', saved);
-    const issue = !session.connected ? warning || 'noData' : restricted ? 'policy' : invalid || warning;
+    const issue = outcome ? 'interrupted' : !session.connected ? warning || 'noData' : restricted ? 'policy' : invalid || warning;
     showWarning(issue, edits);
   }
 
@@ -446,7 +484,7 @@
       channel?.postMessage('session');
       byId('username').focus();
     } catch {
-      if (warning !== 'unknown') warning = 'logoutError';
+      if (!outcome) warning = 'logoutError';
     } finally {
       busy = false;
       render();
@@ -455,7 +493,7 @@
 
   function edited() {
     saved = false;
-    if (!requiresReview() || !Object.keys(changes()).length) warning = '';
+    if (!outcome && (!requiresReview() || !Object.keys(changes()).length)) warning = '';
     render();
   }
 
@@ -478,6 +516,7 @@
     render();
   });
   byId('cancel').addEventListener('click', () => {
+    outcome = null;
     populate(session.values);
     edited();
   });
@@ -546,18 +585,19 @@
       if (result.error === 'busy') {
         warning = 'otherSave';
       } else if (result.error === 'offline') {
-        if (!demo) session.connected = false;
+        session.connected = false;
         warning = 'disconnected';
       } else if (result.error === 'readonly') {
         session.writable = false;
         warning = 'readOnly';
       } else if (result.error === 'invalid') warning = 'invalid';
       else if (result.authenticated && result.values) {
-        sync(result, Boolean(result.error));
         if (result.error === 'partial') {
-          confirmed = result.applied ?? [];
-          warning = 'interrupted';
-        } else if (result.error === 'policy') {
+          outcome = {requested: payload.changes, applied: result.applied ?? [],
+                     unsent: result.unsent ?? [], reason: result.reason ?? 'unknown'};
+        }
+        sync(result, Boolean(result.error));
+        if (result.error === 'policy') {
           warning = 'policy';
         } else if (result.error === 'conflict') {
           warning = 'conflict';
@@ -572,7 +612,11 @@
       // A transport failure after a request leaves its outcome unknown. Never auto-replay.
       warning = 'unknown';
     } finally {
-      if (warning === 'unknown') session.connected = false;
+      if (warning === 'unknown') {
+        outcome = {requested: payload.changes, applied: [], unsent: [], reason: 'unknown'};
+        warning = 'interrupted';
+        session.connected = false;
+      }
       saving = busy = false;
       render();
     }

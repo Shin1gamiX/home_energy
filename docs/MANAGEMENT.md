@@ -157,6 +157,17 @@ own internal retries are outside Management. A dispatched batch locks further sa
 60 seconds after completion, including uncertain results. A crash can extend the lock.
 Direct changes in Home Assistant or on the inverter are outside this cooldown.
 
+Allow 30 seconds for an HA write response and up to 20 seconds for its state to
+appear. A timeout ends the sequence, with one final read-only check if possible.
+The result distinguishes confirmed, unconfirmed and unsent settings. If the browser
+loses the entire response, it cannot identify unsent commands. Check again reads
+the latest state without submitting changes.
+
+Keep the 9-second preflight and 96-second batch inside the Management proxy's
+112-second read timeout and the browser's 115-second deadline. Update the existing
+proxy location when deploying this change. A new command requires at least 30
+seconds left in the batch. Larger drafts may require a separate reviewed save.
+
 ## Verification and maintenance
 
 Authentication uses salted PBKDF2-HMAC-SHA256 with 600,000 iterations and

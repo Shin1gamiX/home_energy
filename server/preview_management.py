@@ -44,6 +44,8 @@ DEMO_SIMULATION = """
             <option value="charging" data-copy="charging"></option>
             <option value="standby" data-copy="standby"></option>
             <option value="offline" data-copy="offline"></option>
+            <option value="slow" data-copy="slow"></option>
+            <option value="timeout" data-copy="timeout"></option>
             <option value="partial" data-copy="partial"></option>
           </select>
         </div>
@@ -82,7 +84,7 @@ def simulated_blocks(scenario):
 
 
 SCENARIOS = {key: simulated_blocks(key)
-             for key in ('online', 'charging', 'standby', 'offline', 'partial')}
+             for key in ('online', 'charging', 'standby', 'offline', 'slow', 'timeout', 'partial')}
 
 
 class Demo:
@@ -148,14 +150,25 @@ class Demo:
             if (not isinstance(confirmed, list) or not all(isinstance(k, str) for k in confirmed)
                     or sorted(confirmed) != sorted(ALWAYS_CONFIRM.intersection(order))):
                 return 400, {'error': 'invalid'}, None
-            partial = body['scenario'] == 'partial'
-            if partial:
-                changes = {order[0]: changes[order[0]]} if len(order) >= 2 else {}
+            scenario = body['scenario']
+            if scenario == 'slow':
+                time.sleep(15.42)
+                now = self.clock()
+            if scenario in ('partial', 'timeout'):
+                # Late readback confirms the first write. A dropped connection
+                # leaves one attempted write unresolved and skips the rest.
+                count = 1 if scenario == 'timeout' or len(order) > 1 else 0
+                changes = {key: changes[key] for key in order[:count]}
             self.values.update(changes)
             self.revision += 1
             self.unlock = now + COOLDOWN
-            if partial:
-                return 409, dict(error='partial', applied=list(changes), **snapshot()), None
+            if scenario in ('partial', 'timeout'):
+                dropped = scenario == 'partial'
+                attempted = count + int(dropped)
+                return 409, dict(error='partial', applied=order[:count], connected=not dropped,
+                                 reason='connection' if dropped else 'timeout',
+                                 unconfirmed=order[count:attempted], unsent=order[attempted:],
+                                 **snapshot()), None
             return 200, snapshot(), None
 
 
@@ -289,6 +302,10 @@ class PreviewServer(ThreadingHTTPServer):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8776)
-    with PreviewServer(parser.parse_args().port) as server:
+    parser.add_argument('--routing-example', action='store_true', help='Start with solar-only charging and a 40 A AC limit.')
+    args = parser.parse_args()
+    with PreviewServer(args.port) as server:
+        if args.routing_example:
+            server.demo.values.update(maxAC=40, charge='PV Only', output='PV-Battery-Utility')
         print(f'Local synthetic preview at http://{server.host}/management.html', flush=True)
         server.serve_forever()

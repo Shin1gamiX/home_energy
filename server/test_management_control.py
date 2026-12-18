@@ -1,16 +1,18 @@
 """Only in-memory test credentials, synthetic states and a loopback API."""
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import secrets
 import sqlite3
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from management_auth import Auth, build_credentials, totp
 from management_control import API, COOKIE, Management, Server, start_auth
-from management_ha import MODE, MONITOR, Unavailable, entity, parse_snapshot
-from test_management_ha import make_states
+from management_ha import MODE, MONITOR, HomeAssistant, Unavailable, WriteNotSent, entity, parse_snapshot
+from test_management_ha import make_health, make_states, response
 
 
 class Fixture:
@@ -66,6 +68,155 @@ class ManagementTest(unittest.TestCase):
         data = dict(changes=changes, revision=self.revision, **extra)
         data.setdefault('confirmed', [key for key in changes if key in self.confirm])
         return self.app.request('save', self.token, data, self.client)[:2]
+
+    def save_routing(self, delay, *, disconnect=None, late_confirmation=False):
+        """Exercise the real adapter with the three reported edits and a simulated HA socket."""
+        states = make_states(self.now)
+        states[entity('maxAC')]['state'] = '40.0'
+        states[entity('charge')]['state'] = 'PV Only'
+        states[entity('output')]['state'] = 'PV-Battery-Utility'
+        self.revision = parse_snapshot(states.__getitem__, self.now).revision
+        health = make_health(self.now)
+        writes = []
+
+        def advance(seconds):
+            self.now += seconds
+
+        def connect(host, port, *, timeout):
+            conn = Mock()
+
+            def reply():
+                (method, path), kwargs = conn.request.call_args
+                if method == 'GET':
+                    return response(states[path.removeprefix('/api/states/')])
+                self.assertEqual(method, 'POST')
+                body = json.loads(kwargs['body'])
+                writes.append(body['entity_id'])
+                advance(min(delay, timeout))
+                if disconnect:
+                    health['health']['checks'][disconnect]['state'] = 'down'
+                if delay <= timeout or late_confirmation:
+                    states[body['entity_id']]['state'] = str(body.get('value', body.get('option')))
+                if delay > timeout:
+                    raise TimeoutError()
+                return response([])
+
+            conn.getresponse.side_effect = reply
+            return conn
+
+        self.app.ha = HomeAssistant('sample', writable=True, connection=connect, health=lambda: health)
+        timer = Mock(time=self.clock, monotonic=self.clock, sleep=advance)
+        with patch('management_ha.time', timer), patch('management_control.time', timer):
+            status, result = self.save({'output': 'PV-Utility-Battery', 'charge': 'PV and Utility', 'maxAC': 50})
+        return status, result, writes
+
+    def test_slow_routing_batch_completes_in_order_and_starts_cooldown_at_finish(self):
+        for delay in (15.42, 25):
+            with self.subTest(seconds_per_write=delay):
+                start = self.now
+                status, result, writes = self.save_routing(delay)
+                self.assertEqual((status, result['remaining']), (200, 60))
+                self.assertAlmostEqual(self.now - start, 3 * delay, places=5)
+                self.assertEqual(writes, [entity('maxAC'), entity('charge'), entity('output')])
+                self.assertEqual(result['values']['maxAC'], 50)
+                self.assertEqual(result['values']['charge'], 'PV and Utility')
+                self.assertEqual(result['values']['output'], 'PV-Utility-Battery')
+                self.now += 60
+
+    def test_lost_acknowledgement_rechecks_but_never_replays_or_continues(self):
+        for confirmed in (False, True):
+            with self.subTest(late_confirmation=confirmed):
+                start = self.now
+                status, result, writes = self.save_routing(31, late_confirmation=confirmed)
+                self.assertEqual(self.now - start, 30)
+                self.assertEqual((status, result['error'], result['reason']), (409, 'partial', 'timeout'))
+                self.assertEqual(result['applied'], ['maxAC'] if confirmed else [])
+                self.assertEqual(result['unconfirmed'], [] if confirmed else ['maxAC'])
+                self.assertEqual(result['unsent'], ['charge', 'output'])
+                self.assertEqual(result['values']['maxAC'], 50 if confirmed else 40)
+                self.assertEqual(writes, [entity('maxAC')])
+                self.assertEqual(self.app.remaining(), 60)
+                self.now += 60
+
+    def test_losing_vpn_or_dongle_during_write_stops_batch(self):
+        for name in ('vpn', 'dongle'):
+            with self.subTest(disconnect=name):
+                status, result, writes = self.save_routing(15.42, disconnect=name)
+                self.assertEqual((status, result['error'], result['reason']), (409, 'partial', 'connection'))
+                self.assertFalse(result['connected'])
+                self.assertEqual(result['applied'], [])
+                self.assertEqual(result['unconfirmed'], ['maxAC'])
+                self.assertEqual(result['unsent'], ['charge', 'output'])
+                self.assertEqual(writes, [entity('maxAC')])
+                self.assertEqual(self.app.remaining(), 60)
+                self.now += 60
+
+    def test_closed_socket_after_second_post_stops_before_third_command(self):
+        states = self.ha.states
+        writes = []
+
+        class LocalHA(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, body):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                self.reply(states[self.path.removeprefix('/api/states/')])
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                writes.append(data['entity_id'])
+                if len(writes) == 1:
+                    states[writes[0]]['state'] = str(data['value'])
+                    self.reply([])
+                # Close without any HTTP response to the second command.
+                self.close_connection = True
+
+        with HTTPServer(('127.0.0.1', 0), LocalHA) as server:
+            worker = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+            worker.start()
+            try:
+                self.app.ha = HomeAssistant('sample', writable=True, health=lambda: make_health(time.time()),
+                                            connection=lambda *a, **kw: HTTPConnection(*server.server_address, **kw))
+                status, result = self.save(dict(maxAC=50, charge='PV and Utility', output='PV-Battery-Utility'))
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(writes, [entity('maxAC'), entity('charge')])
+        self.assertEqual((status, result['reason'], result['connected']), (409, 'connection', False))
+        self.assertEqual((result['applied'], result['unconfirmed'], result['unsent']),
+                         (['maxAC'], ['charge'], ['output']))
+        self.assertEqual(result['remaining'], 60)
+
+    def test_health_loss_before_post_marks_current_and_later_commands_unsent(self):
+        self.ha.apply_one = Mock(side_effect=WriteNotSent())
+        status, result = self.save({'maxAC': 50, 'charge': 'PV Only'})
+        self.assertEqual((status, result['reason'], result['connected']), (409, 'connection', False))
+        self.assertEqual(result['applied'], [])
+        self.assertEqual(result['unconfirmed'], [])
+        self.assertEqual(result['unsent'], ['maxAC', 'charge'])
+        self.ha.apply_one.assert_called_once()
+
+    def test_batch_does_not_start_a_command_without_time_for_a_full_response(self):
+        apply = self.ha.apply_one
+
+        def slow_write_and_readback(key, value, deadline):
+            apply(key, value, deadline)
+            self.now += 35
+
+        self.ha.apply_one = slow_write_and_readback
+        with patch('management_control.time', Mock(monotonic=self.clock)):
+            status, result = self.save({'maxAC': 50, 'charge': 'PV Only', 'output': 'PV-Battery-Utility'})
+        self.assertEqual((status, result['reason'], result['remaining']), (409, 'deadline', 60))
+        self.assertEqual(result['applied'], ['maxAC', 'charge'])
+        self.assertEqual(result['unconfirmed'], [])
+        self.assertEqual(result['unsent'], ['output'])
+        self.assertEqual(self.ha.sent, ['maxAC', 'charge'])
 
     def test_writable_start_requires_fresh_login_without_clearing_limits(self):
         self.assertTrue(self.app._reserve(60))
@@ -212,7 +363,10 @@ class ManagementTest(unittest.TestCase):
         self.ha.apply_one = starts_charging
         status, result = self.save({'maxCharge': 10, 'maxAC': 10})
         self.assertEqual((status, result['error'], result['remaining']), (409, 'partial', 60))
+        self.assertEqual(result['reason'], 'policy')
         self.assertEqual(result['applied'], ['maxAC'])
+        self.assertEqual(result['unconfirmed'], [])
+        self.assertEqual(result['unsent'], ['maxCharge'])
         self.assertEqual(self.ha.sent, ['maxAC'])
 
     def test_new_confirmation_requirement_during_batch_stops_dispatch(self):
@@ -243,6 +397,9 @@ class ManagementTest(unittest.TestCase):
         status, result = self.save({'grid': 40, 'buzzer': 'Beeps Off', 'backlight': False})
         self.assertEqual((status, result['error']), (409, 'partial'))
         self.assertEqual(result['applied'], ['grid'])
+        self.assertEqual(result['reason'], 'connection')
+        self.assertEqual(result['unconfirmed'], ['buzzer'])
+        self.assertEqual(result['unsent'], ['backlight'])
         self.assertEqual(result['values']['grid'], 40)
         self.assertFalse(result['connected'])
         self.assertEqual(self.app.remaining(), 60)
@@ -259,6 +416,9 @@ class ManagementTest(unittest.TestCase):
         self.ha.apply_one = reverting
         status, result = self.save({'grid': 40, 'backlight': False, 'autoReturn': False})
         self.assertEqual((status, result['applied']), (409, ['backlight']))
+        self.assertEqual(result['reason'], 'changed')
+        self.assertEqual(result['unconfirmed'], ['grid'])
+        self.assertEqual(result['unsent'], ['autoReturn'])
         self.assertEqual(self.ha.sent, ['grid', 'backlight'])
 
     def test_no_readback_and_crash_reservation(self):

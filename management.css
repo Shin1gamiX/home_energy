@@ -302,6 +302,28 @@ body.management-page {
 .management-page .action-row button { min-width: 100px; }
 .management-page .feedback { font-size: 14px; font-weight: 500; color: var(--theme-danger); margin-bottom: 12px; white-space: pre-line; max-height: 22vh; overflow-y: auto; }
 .management-page .feedback button { margin-left: 6px; text-decoration: underline; }
+.management-page .save-result {
+  color: var(--theme-muted);
+  max-height: none;
+  white-space: normal;
+  line-height: 1.4;
+  padding-inline-end: 4px;
+}
+.management-page .save-result > strong { display: block; font-size: 16px; color: var(--theme-text); margin-bottom: 3px; }
+.management-page .save-result ul {
+  display: grid;
+  gap: 5px 16px;
+  grid-template-columns: fit-content(36%) 1fr;
+  margin: 12px 0 4px;
+  padding: 0;
+  max-height: clamp(100px, 22vh, 240px);
+  overflow: auto;
+}
+.management-page .save-result li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; color: var(--theme-text); }
+.management-page .save-result .applied { color: var(--theme-accent); }
+.management-page .save-result .uncertain { color: var(--theme-danger); }
+.management-page .save-result .unsent { color: var(--theme-muted); }
+.management-page .save-result button.text-action { margin: 0 16px 0 0; padding-inline: 0; min-height: 36px; }
 
 /* Keep the action buttons visible when reviewing a long or translated draft. */
 #route-review {
