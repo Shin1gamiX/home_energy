@@ -1078,7 +1078,9 @@ let latest = null;
 // Retain one complete, timestamped snapshot in memory, never merge old/new fields.
 let displayed = null;
 let requestFailed = false;
-let pending = false;
+let activeRequest = null;
+let suspended = document.hidden;
+let lastModel = null;
 const connection = window.energyConnectionStatus;
 const connectionView = connection.create({ scene, retry: () => refresh() });
 const chargingNotice = document.querySelector('#charging-discrepancy');
@@ -1092,13 +1094,22 @@ function updateChargingNotice(routing) {
   if (message.textContent !== detail) message.textContent = detail;
 }
 function updateStatus() {
+  if (suspended || document.hidden) return;
   const now = Date.now() / 1000;
-  const model = connection.assess({ latest, requestFailed, online: navigator.onLine, now });
+  // While rechecking a backgrounded tab, keep any existing warning in place.
+  // Elapsed time in the background is not a new connection observation.
+  const previous = activeRequest?.beforeResume;
+  const model = previous ?? connection.assess({ latest, requestFailed, online: navigator.onLine, now });
+  lastModel = model;
+  const refreshing = previous?.kind === 'live';
   const status = model.status;
   const labels = { live: '', partial: 'Some readings unavailable', stale: 'Waiting for fresh data', offline: 'Connection unavailable' };
   const communicationLost = model.lost;
   document.body.classList.toggle('communication-lost', communicationLost);
-  connectionView.update(model, { now, readings: displayed, pending });
+  connectionView.update(model, { now, readings: displayed, pending: Boolean(activeRequest) });
+  if (previous?.fresh) {
+    scene.querySelector('.scene-caption').textContent = connection.translate(document.documentElement.lang, 'lastKnown');
+  }
   updateChargingNotice(model.fresh && displayed === latest ? latest?.charging_routing : null);
   if (communicationLost) {
     document.body.dataset.batteryState = 'unknown';
@@ -1107,9 +1118,9 @@ function updateStatus() {
       element.title = '';
     });
   }
-  document.body.dataset.connection = status;
+  document.body.dataset.connection = refreshing ? 'refreshing' : status;
   // A fresh bridge-era snapshot identifies each supported route even if another is unknown.
-  const animate = model.fresh && displayed === latest && (status === 'live' || Object.hasOwn(latest.values, 'bridge'));
+  const animate = !previous && model.fresh && displayed === latest && (status === 'live' || Object.hasOwn(latest.values, 'bridge'));
   document.body.classList.toggle('paused', !animate);
   flowAnimation.setEnabled(animate);
   document.querySelector('.demo').lastChild.textContent = ` ${t(labels[status])}`;
@@ -1129,21 +1140,34 @@ function updateStatus() {
     : t('Waiting for inverter readings');
   const liveStatus = document.querySelector('#live-status');
   if (liveStatus) {
+    // Keep the date and mode on the same row when the shorter label appears.
+    if (refreshing && liveStatus.dataset.state === 'live') {
+      liveStatus.style.setProperty('--live-width', liveStatus.getBoundingClientRect().width + 'px');
+    }
     liveStatus.hidden = status !== 'live';
-    liveStatus.textContent = status === 'live'
+    liveStatus.textContent = refreshing ? t('Refreshing…') : status === 'live'
       ? t('Live · updated {seconds}s ago', { seconds: Math.max(0, Math.floor(now - latest.updated_at)) })
       : t(labels[status] || 'Connection unavailable');
-    liveStatus.dataset.state = status;
+    liveStatus.dataset.state = refreshing ? 'refreshing' : status;
   }
 }
-async function refresh() {
-  if (pending || document.hidden) return;
-  pending = true;
+function cancelRequest() {
+  const request = activeRequest;
+  activeRequest = null;
+  request?.controller.abort();
+}
+async function refresh({ resuming = false } = {}) {
+  if (activeRequest || suspended || document.hidden) return;
+  const controller = new AbortController();
+  const request = { controller, beforeResume: resuming ? lastModel : null };
+  activeRequest = request;
+  const timeout = setTimeout(() => controller.abort(), 8000);
   updateStatus();
   try {
-    const response = await fetch('/api/energy', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const response = await fetch('/api/energy', { cache: 'no-store', signal: controller.signal });
     if (!response.ok) throw new Error('Unavailable');
     const data = await response.json();
+    if (activeRequest !== request) return;
     if (!data.values || !Number.isFinite(data.generated_at) ||
         !(data.updated_at === null || Number.isFinite(data.updated_at)) ||
         !['live', 'partial', 'stale', 'offline'].includes(data.status) ||
@@ -1155,11 +1179,31 @@ async function refresh() {
     displayed = connection.selectReadings(displayed, data, Date.now() / 1000);
     render(displayed?.values || { grid: null, pv: null, soc: null, battery: null, load: null }, displayed?.charging_routing);
   } catch {
-    requestFailed = true;
+    if (activeRequest === request) requestFailed = true;
   } finally {
-    pending = false;
-    updateStatus();
+    clearTimeout(timeout);
+    if (activeRequest === request) {
+      activeRequest = null;
+      updateStatus();
+    }
   }
+}
+function suspendOverview() {
+  suspended = true;
+  cancelRequest();
+  flowAnimation.setEnabled(false);
+}
+function showOffline() {
+  cancelRequest();
+  requestFailed = true;
+  updateStatus();
+}
+function resumeOverview() {
+  if (!suspended || document.hidden) return;
+  suspended = false;
+  updateDate();
+  if (navigator.onLine === false) showOffline();
+  refresh({ resuming: true });
 }
 if (demo) {
   document.querySelector('.demo').lastChild.textContent = ' Demo preview';
@@ -1184,8 +1228,10 @@ if (demo) {
   refresh();
   setInterval(refresh, 5000);
   setInterval(updateStatus, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  window.addEventListener('offline', () => { requestFailed = true; updateStatus(); });
+  document.addEventListener('visibilitychange', () => document.hidden ? suspendOverview() : resumeOverview());
+  window.addEventListener('pagehide', suspendOverview);
+  window.addEventListener('pageshow', event => { if (event.persisted) resumeOverview(); });
+  window.addEventListener('offline', showOffline);
   window.addEventListener('online', () => { refresh(); });
 }
 window.addEventListener('languagechange', () => {
