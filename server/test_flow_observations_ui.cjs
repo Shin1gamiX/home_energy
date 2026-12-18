@@ -24,6 +24,44 @@ const steps = [
   ['recovered', 'live', daytime],
 ];
 
+// Exercise the real responsive CSS and SVG together. The SVG viewBox and the
+// card rectangles have different origins, so compare them in screen coordinates.
+async function checkGridRoute(page, width) {
+  await page.setViewportSize({ width, height: 980 });
+  const scene = page.locator('.energy-scene');
+  // ResizeObserver schedules the layout on the next animation frame.
+  await page.waitForFunction(() => {
+    const root = document.querySelector('.energy-scene');
+    const { width, height } = root.getBoundingClientRect();
+    const box = root.querySelector('.comet-layer').viewBox.baseVal;
+    return Math.abs(box.width - width) < .1 && Math.abs(box.height - height) < .1;
+  }, null, { timeout: 5000 });
+  const layout = await scene.evaluate(root => {
+    const box = selector => root.querySelector(selector).getBoundingClientRect();
+    const cards = [...root.querySelectorAll('.scene-label')].map(card => card.getBoundingClientRect());
+    const route = root.querySelector('[data-comet-route="gridBattery"]');
+    const path = route.querySelector('.comet-track');
+    const matrix = path.getScreenCTM(), length = path.getTotalLength();
+    const points = Array.from({ length: 101 }, (_, i) => path.getPointAtLength(length * i / 100).matrixTransform(matrix));
+    const grid = box('.grid-label'), solar = box('.solar-label'), battery = box('.battery-label');
+    const house = box('.house'), center = house.left + house.width / 2;
+    const crossing = points.filter(p => Math.abs(p.x - center) < 15);
+    const arrow = route.querySelector('.flow-chevron');
+    const style = getComputedStyle(arrow);
+    return {
+      arrowVisible: style.stroke !== 'none' && style.opacity !== '0' && arrow.getBoundingClientRect().width > 0,
+      hitsCard: points.some(p => cards.some(c => p.x > c.left && p.x < c.right && p.y > c.top && p.y < c.bottom)),
+      turnsAboveRoof: points[0].y > grid.bottom && points.at(-1).y < battery.top && crossing.length > 1
+        && crossing.every(p => p.y > solar.bottom && p.y < house.top + house.height * .2),
+      betweenColumns: points.every(p => p.x > grid.right && p.x < battery.left),
+    };
+  });
+  assert.ok(layout.arrowVisible, 'Visible direction with reduced motion at ' + width);
+  assert.ok(!layout.hitsCard, 'No route through a card at ' + width);
+  if (width <= 700) assert.ok(layout.turnsAboveRoof, 'Grid to battery crosses the space above the roof at ' + width);
+  if (width >= 1440) assert.ok(layout.betweenColumns, 'Grid to battery stays between the desktop columns');
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
   try {
@@ -132,6 +170,17 @@ async function run() {
     assert.equal(await page.locator('[data-comet-route="gridBattery"]').count(), 1);
     assert.equal(await page.locator('[data-comet-route="solarBattery"]').count(), 1);
     console.log('Charging source gates, simultaneous charging, transient and persistent discrepancies, languages, narrow layout and recovery passed.');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const month of [5, 11]) {
+      const time = Date.UTC(2027, month, 10, 12);
+      packet = { ...packet, generated_at: time / 1000, updated_at: time / 1000 };
+      await page.clock.setFixedTime(new Date(time));
+      await page.reload();
+      await page.locator('[data-motion="reduced"] [data-comet-route="gridBattery"]').waitFor({ state: 'attached' });
+      if (month === 11) await page.locator('.season-tree').waitFor();
+      for (const width of [320, 390, 462, 700, 768, 1024, 1440]) await checkGridRoute(page, width);
+    }
+    console.log('Grid to battery routing passed at seven widths with normal and seasonal artwork and reduced motion.');
     assert.deepEqual(pageErrors, [], 'Overview browser exceptions');
   } finally {
     await browser.close();

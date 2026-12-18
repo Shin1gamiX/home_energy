@@ -112,7 +112,10 @@ console.log('PASS: geometry, 0.8 s borders, 0.4–1.2 s travel, power tiers, sta
 class Node {
   constructor(rect = {}) {
     this.rect = rect; this.children = []; this.dataset = {}; this.attributes = {};
-    this.style = { setProperty(name, value) { this[name] = value; } };
+    this.style = {
+      setProperty(name, value) { this[name] = value; },
+      removeProperty(name) { delete this[name]; },
+    };
   }
   append(...nodes) { nodes.forEach(node => { node.parent = this; this.children.push(node); }); }
   setAttribute(name, value) {
@@ -131,10 +134,10 @@ const cards = {
 };
 scene.querySelector = selector => cards[selector.slice(1).replace('-label', '')];
 const events = {}, media = {matches:false, addEventListener(_, fn) {this.change = fn;}, removeEventListener() {this.change = null;}};
-let resize, intersection, visibilityDisconnected = false, disconnected = false, sequence = 0, timestamp = 0;
+let resize, intersection, placementChanged, visibilityDisconnected = false, disconnected = false, sequence = 0, timestamp = 0;
 const frames = new Map();
 const document = {
-  hidden:false, createElementNS:() => new Node(),
+  body:new Node(), hidden:false, createElementNS:() => new Node(),
   addEventListener(name, fn) {events[name] = fn;}, removeEventListener(name) {delete events[name];},
 };
 const windowEvents = {};
@@ -145,6 +148,15 @@ const host = {window:{innerWidth:1280, addEventListener(name, fn) {windowEvents[
   requestAnimationFrame(fn) { const id = ++sequence; frames.set(id, fn); return id; },
   cancelAnimationFrame(id) { frames.delete(id); },
   ResizeObserver: class {constructor(fn) {resize = fn;} observe() {} disconnect() {disconnected = true;}},
+  MutationObserver: class {
+    constructor(fn) { this.notify = fn; }
+    observe(target, options) {
+      assert.equal(target, document.body);
+      assert.ok(options.attributes && (!options.attributeFilter || options.attributeFilter.includes('class')));
+      placementChanged = this.notify;
+    }
+    disconnect() { placementChanged = undefined; }
+  },
   IntersectionObserver: class {constructor(fn) {intersection = fn;} observe() {} disconnect() {visibilityDisconnected = true;}},
 };
 vm.runInNewContext(source, host);
@@ -206,12 +218,27 @@ themeColor = '#5fd4bb'; windowEvents.themechange();
 assert.equal(routes()[0], beforeTheme, 'theme change preserves active geometry and cadence');
 const trackOf = route => route.children.find(node => node.attributes.class === 'comet-track');
 const underlayOf = route => route.children.find(node => node.attributes.class === 'comet-track-underlay');
+const arrowOf = route => route.children.find(node => node.attributes.class === 'flow-chevron');
+function trackPoints(route) {
+  return [...trackOf(route).attributes.d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)]
+    .map(match => ({ x: Number(match[1]), y: Number(match[2]) }));
+}
+function setColumns(viewport, sceneWidth, margin, cardWidth) {
+  host.window.innerWidth = viewport;
+  scene.rect.width = sceneWidth;
+  for (const [id, card] of Object.entries(cards)) {
+    card.rect.width = cardWidth;
+    card.rect.left = ['grid','load'].includes(id) ? margin : sceneWidth - margin - cardWidth;
+  }
+}
 assert.equal(trackOf(routes()[0]).attributes.stroke, themeColor);
 assert.equal(underlayOf(routes()[0]).attributes.d, trackOf(routes()[0]).attributes.d, 'underlay follows the existing route without changing cadence or geometry');
-host.window.innerWidth = 490;
+setColumns(462, 430, 16, 191);
 engine.setState({routes:{batteryHouse:true}, routeWatts:{batteryHouse:550}}); frame();
-const link = trackOf(routes()[0]).attributes.d;
-const points = [...link.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(match => ({x:Number(match[1]), y:Number(match[2])}));
+const points = trackPoints(routes()[0]);
+assert.ok(points[0].x > points.at(-1).x && arrowOf(routes()[0]), 'short link points from battery to house');
+assert.equal(routes()[0].dataset.short, 'true');
+assert.ok(!routes()[0].children.some(node => node.attributes.class === 'comet-port'), 'no touching port dots in the narrow gap');
 assert.ok(points.length > 2);
 assert.ok(points.every(point => Math.abs(point.y - points[0].y) < .02), 'narrow battery link stays level rather than hanging below cards');
 assert.ok(points.every(point => point.y >= cards.load.rect.top && point.y <= cards.load.rect.top + cards.load.rect.height));
@@ -220,12 +247,7 @@ palette['--theme-solar'] = '#ffbf60';
 const chargingWatts = {gridHouse:1850, gridBattery:2510, solarBattery:2970, solarHouse:350};
 const chargingRoutes = Object.fromEntries(Object.keys(chargingWatts).map(key => [key, true]));
 for (const [viewport, sceneWidth, margin, cardWidth] of [[320,296,8,134], [393,365,12,162], [767,704,24,210], [1280,920,40,210]]) {
-  host.window.innerWidth = viewport;
-  scene.rect.width = sceneWidth;
-  for (const [id, card] of Object.entries(cards)) {
-    card.rect.width = cardWidth;
-    card.rect.left = ['grid','load'].includes(id) ? margin : sceneWidth - margin - cardWidth;
-  }
+  setColumns(viewport, sceneWidth, margin, cardWidth);
   engine.setState({routes:chargingRoutes, routeWatts:chargingWatts}); resize(); frame();
   assert.equal(routes().length, 4);
   const paths = {};
@@ -233,7 +255,8 @@ for (const [viewport, sceneWidth, margin, cardWidth] of [[320,296,8,134], [393,3
     const key = route.dataset.cometRoute;
     const track = trackOf(route);
     assert.equal(track.attributes.stroke, palette[key.startsWith('grid') ? '--theme-grid' : '--theme-solar']);
-    paths[key] = [...track.attributes.d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(match => ({x:Number(match[1]), y:Number(match[2])}));
+    assert.ok(arrowOf(route), `${key} needs a direction marker even with motion disabled`);
+    paths[key] = trackPoints(route);
     assert.ok(paths[key].length > 2);
     for (const {rect} of Object.values(cards)) {
       assert.ok(paths[key].every(({x,y}) => x <= rect.left || x >= rect.left + rect.width || y <= rect.top || y >= rect.top + rect.height),
@@ -242,6 +265,15 @@ for (const [viewport, sceneWidth, margin, cardWidth] of [[320,296,8,134], [393,3
   }
   assert.ok(paths.gridBattery[0].x > paths.gridHouse[0].x, 'split grid feeds use distinct exit ports');
   assert.ok(paths.gridBattery.at(-1).x < paths.solarBattery.at(-1).x, 'charging feeds enter different sides of the battery');
+  for (const rail of [paths.gridHouse, paths.solarBattery]) {
+    assert.ok(rail.every(p => Math.abs(p.x - rail[0].x) < .02), 'outer feeds stay vertical');
+  }
+  if (viewport === 1280) {
+    const leftEdge = margin + cardWidth, rightEdge = sceneWidth - leftEdge;
+    for (const path of [paths.gridBattery, paths.solarHouse]) {
+      assert.ok(path.every(p => p.x > leftEdge && p.x < rightEdge), 'wide cross-feed stays between columns');
+    }
+  }
 }
 const batteryBorders = layer.children.filter(node => node.dataset.borderBox === 'battery');
 assert.deepEqual(batteryBorders.map(node => node.dataset.borderLane).sort(), ['gridBattery','solarBattery']);
@@ -255,13 +287,53 @@ for (const node of batteryBorders) {
   const expected = palette[node.dataset.borderLane === 'gridBattery' ? '--theme-grid' : '--theme-solar'];
   assert.equal(node.children[0].children[0].attributes.stroke, expected, 'the arrival retains its source colour');
 }
+// The 462px phone layout leaves only 16px between columns. Both cross-feeds
+// must turn in the open space below the taller Solar card, away from the seam.
+setColumns(462, 430, 16, 191);
+scene.rect.height = 676;
+Object.assign(cards.grid.rect, {top:64, height:112});
+Object.assign(cards.solar.rect, {top:64, height:177});
+Object.assign(cards.load.rect, {top:506, height:108});
+Object.assign(cards.battery.rect, {top:441, height:173});
+const gridOnly = { routes:{gridHouse:true, gridBattery:true}, routeWatts:{gridHouse:466, gridBattery:2710} };
+engine.setState(gridOnly); frame();
+const pathFor = key => trackPoints(routes().find(route => route.dataset.cometRoute === key));
+function crossingHeight(path, from, to) {
+  const start = path[0], end = path.at(-1);
+  assert.ok(start.y > from.top + from.height && start.x > from.left && start.x < from.left + from.width,
+    'exit through the source bottom');
+  assert.ok(end.y < to.top && end.x > to.left && end.x < to.left + to.width,
+    'arrive through the destination top');
+  const middle = path.filter(p => Math.abs(p.x - scene.rect.width / 2) < 20);
+  assert.ok(middle.length > 2 && middle.every(p => Math.abs(p.y - middle[0].y) < .02),
+    'the route crosses the seam horizontally');
+  assert.ok(middle[0].y > cards.solar.rect.top + cards.solar.rect.height && middle[0].y < cards.battery.rect.top);
+  return middle[0].y;
+}
+const originalGrid = pathFor('gridBattery');
+crossingHeight(originalGrid, cards.grid.rect, cards.battery.rect);
+const originalArtworkTop = parseFloat(scene.style['--diagram-top']);
+// The seasonal class moves both top cards without changing their size.
+cards.grid.rect.top += 16;
+cards.solar.rect.top += 16;
+placementChanged([{target:document.body, type:'attributes', attributeName:'class'}]); frame();
+assert.equal(pathFor('gridBattery')[0].y, originalGrid[0].y + 16, 'ports follow position-only changes');
+assert.equal(parseFloat(scene.style['--diagram-top']), originalArtworkTop + 16, 'illustration follows the new lanes');
+engine.setState({routes:chargingRoutes, routeWatts:chargingWatts}); frame();
+const gridLane = crossingHeight(pathFor('gridBattery'), cards.grid.rect, cards.battery.rect);
+const solarLane = crossingHeight(pathFor('solarHouse'), cards.solar.rect, cards.load.rect);
+assert.ok(Math.abs(gridLane - solarLane) > 6, 'simultaneous charging routes use separate horizontal tracks');
+
 engine.setState({routes:{}, routeWatts:{}}); frame();
 assert.equal(routes().length, 0);
 assert.equal(frames.size, 0);
 assert.equal(layer.dataset.motion, 'idle');
 engine.destroy();
+assert.equal(scene.style['--diagram-top'], undefined);
+assert.equal(scene.style['--diagram-size'], undefined);
 assert.equal(scene.children.length, 0);
 assert.equal(disconnected, true);
+assert.equal(placementChanged, undefined, 'release the body class observer on teardown');
 assert.equal(visibilityDisconnected, true);
 assert.equal(events.visibilitychange, undefined);
 assert.equal(media.change, null);

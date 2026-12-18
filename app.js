@@ -199,11 +199,11 @@ window.energyComets = (() => {
     glow.append(element('feGaussianBlur', { stdDeviation: '1.6' }));
     definitions.append(glow); svg.append(definitions); scene.append(svg);
     const routes = {
-      gridHouse: { from: 'grid', to: 'load', color: '#8861ba', exit: 'bottom', entry: 'top' },
-      gridBattery: { from: 'grid', to: 'battery', color: '#8861ba', exit: 'right', entry: 'left' },
-      batteryHouse: { from: 'battery', to: 'load', color: '#169779', exit: 'left', entry: 'right' },
-      solarBattery: { from: 'solar', to: 'battery', color: '#bc8116', exit: 'bottom', entry: 'top' },
-      solarHouse: { from: 'solar', to: 'load', color: '#bc8116', exit: 'left', entry: 'right' },
+      gridHouse: { from: 'grid', to: 'load', color: '#8861ba' },
+      gridBattery: { from: 'grid', to: 'battery', color: '#8861ba' },
+      batteryHouse: { from: 'battery', to: 'load', color: '#169779' },
+      solarBattery: { from: 'solar', to: 'battery', color: '#bc8116' },
+      solarHouse: { from: 'solar', to: 'load', color: '#bc8116' },
     };
     const cards = Object.fromEntries(['grid', 'solar', 'battery', 'load'].map(name => [name, scene.querySelector(`.${name}-label`)]));
     const borderEffects = new Map(), borderPasses = new BorderPassCoalescer();
@@ -248,45 +248,119 @@ window.energyComets = (() => {
         radius:parseFloat(getComputedStyle(node).borderTopLeftRadius)+inset };
     }
 
-    function buildRoute(key, watts, index, bounds) {
-      const definition = routes[key];
-      const route = { ...definition, color: routeColor(key) };
-      const fromBox = card(route.from, bounds), toBox = card(route.to, bounds);
-      const from = roundedOutline(fromBox), to = roundedOutline(toBox);
-      const narrowBattery = key === 'batteryHouse' && window.innerWidth <= 700;
-      // On phones use the shared vertical overlap: a short, level connection
-      // instead of sagging below two almost-touching cards.
-      const sharedY = (Math.max(fromBox.y, toBox.y) + Math.min(fromBox.y + fromBox.height, toBox.y + toBox.height)) / 2;
-      const a = from.port(route.exit, narrowBattery ? (sharedY - fromBox.y) / fromBox.height : key === 'solarHouse' ? .8 : .5);
-      const b = to.port(route.entry, narrowBattery ? (sharedY - toBox.y) / toBox.height : key === 'solarHouse' ? .25 : .5);
-      let link;
-      if (narrowBattery) {
-        link = cubic(a, mix(a, b, 1 / 3), mix(a, b, 2 / 3), b);
-      } else if (route.exit === 'bottom') {
-        const gap = Math.max(0, b.y-a.y);
-        link = cubic(a, {x:a.x,y:a.y+gap*.45}, {x:b.x,y:b.y-gap*.45}, b);
-      } else if (key === 'gridBattery') {
-        // Both facing ports open into the clear space between card columns,
-        // even when the phone's solar card is taller than its grid card.
-        const laneX = a.x + (b.x - a.x) * .3;
-        link = cubic(a, {x:laneX,y:a.y}, {x:laneX,y:b.y}, b);
-      } else if (key === 'solarHouse') {
-        // Follow the gap between the two rows, instead of cutting through the roof.
-        const aisle = Math.max(a.y+20, Math.min(toBox.y-16, fromBox.y+fromBox.height+22));
-        const gap = Math.max(0, a.x - b.x);
-        link = cubic(a, {x:a.x-Math.min(60,gap*.3),y:aisle}, {x:b.x+Math.min(45,gap*.7),y:aisle}, b);
-      } else {
-        const width = a.x-b.x;
-        const low = Math.min(bounds.height-43, Math.max(a.y,b.y)+35);
-        link = cubic(a, {x:a.x-width*.3,y:low}, {x:b.x+width*.3,y:low}, b);
+    // Rounded bends laid out by distance so the moving light stays on the track.
+    function elbowLink(a, b, y) {
+      const direction = Math.sign(b.x - a.x);
+      const dx = Math.abs(b.x - a.x);
+      const r = Math.max(0, Math.min(20, dx / 2, y - a.y, b.y - y));
+      if (r < 1) return cubic(a, { x: a.x, y }, { x: b.x, y }, b);
+      const first = y - r - a.y, arc = Math.PI * r / 2, across = dx - 2 * r;
+      const length = first + 2 * arc + across + b.y - y - r;
+      function point(d) {
+        if (d <= first) return { x: a.x, y: a.y + d };
+        d -= first;
+        if (d < arc) return { x: a.x + direction * r * (1 - Math.cos(d / r)), y: y - r + r * Math.sin(d / r) };
+        d -= arc;
+        if (d <= across) return { x: a.x + direction * (r + d), y };
+        d -= across;
+        if (d < arc) return { x: b.x - direction * r * (1 - Math.sin(d / r)), y: y + r * (1 - Math.cos(d / r)) };
+        return { x: b.x, y: y + r + d - arc };
       }
+      return { length, point };
+    }
+
+    function sceneGeometry(bounds) {
+      const boxes = Object.fromEntries(Object.keys(cards).map(name => [name, card(name, bounds)]));
+      const { grid, solar, load, battery } = boxes;
+      const gap = solar.x - grid.x - grid.width;
+      // A central gap narrower than the house plus two side rails needs stacked routes.
+      const compact = gap < 305;
+      const ceiling = Math.max(solar.y + solar.height, grid.y + grid.height);
+      const floor = Math.min(battery.y, load.y);
+      // The picture has a transparent margin above its roof. Keep the roof below
+      // both charging paths on compact screens, even if only one is active.
+      const size = compact
+        ? Math.min(bounds.width * .64, Math.max(130, (floor - ceiling - 43) * 2.12), 320)
+        : Math.min(540, gap - 40);
+      const top = compact ? ceiling + 54 - size * .203 : bounds.height * .52 - size * .5;
+      return { boxes, compact, ceiling, floor, size, top };
+    }
+
+    function routeGeometry(key, geometry) {
+      const route = routes[key];
+      const { boxes, compact, ceiling, floor } = geometry;
+      const fromBox = boxes[route.from], toBox = boxes[route.to];
+      const from = roundedOutline(fromBox), to = roundedOutline(toBox);
+      const left = route.from === 'grid';
+      let a, b, link;
+      if (key === 'batteryHouse') {
+        const top = Math.max(fromBox.y, toBox.y);
+        const bottom = Math.min(fromBox.y + fromBox.height, toBox.y + toBox.height);
+        const sharedY = top + (bottom - top) * (compact ? .5 : .78);
+        a = from.port('left', (sharedY - fromBox.y) / fromBox.height);
+        b = to.port('right', (sharedY - toBox.y) / toBox.height);
+      } else if (key === 'gridHouse' || key === 'solarBattery') {
+        a = from.port('bottom', left ? .15 : .85);
+        b = to.port('top', left ? .15 : .85);
+      } else if (compact) {
+        a = from.port('bottom', left ? .58 : .42);
+        b = to.port('top', left ? .66 : .34);
+        const lane = !left && wattsByRoute.gridBattery >= .5 ? 2 : 1;
+        link = elbowLink(a, b, ceiling + Math.min(20, (floor - ceiling) / 3) * lane);
+      } else {
+        // On wide screens rotate the same pair of bends to follow the side of the picture.
+        a = from.port(left ? 'right' : 'left', left ? .36 : .48);
+        b = to.port(left ? 'left' : 'right', .32);
+        const side = left ? Math.min(boxes.solar.x, b.x) - 25 : Math.max(boxes.grid.x + boxes.grid.width, b.x) + 25;
+        const sign = left ? 1 : -1;
+        const swap = p => ({ x: p.y, y: sign * p.x });
+        const path = elbowLink(swap(a), swap(b), sign * side);
+        link = {
+          length: path.length,
+          // Place the arrow on the vertical leg before the last bend.
+          arrowInset: 52,
+          point(d) {
+            const p = path.point(d);
+            return { x: sign * p.y, y: p.x };
+          },
+        };
+      }
+      if (!link) {
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        link = { length, point: d => mix(a, b, length ? d / length : 0) };
+      }
+      return { from, to, a, b, link };
+    }
+
+    function addMarkers(group, a, b, link) {
+      // The short Battery → House connection has room for a single arrow.
+      const short = link.length < 24;
+      if (short) {
+        group.setAttribute('data-short', 'true');
+      } else {
+        for (const p of [a, b]) group.append(element('circle', { class:'comet-port', cx:p.x, cy:p.y, r:'3.2' }));
+      }
+      const distance = short ? link.length : link.length - Math.min(link.arrowInset ?? 19, link.length / 2);
+      const tip = link.point(distance), before = link.point(Math.max(0, distance - 1));
+      const angle = Math.atan2(tip.y - before.y, tip.x - before.x) * 180 / Math.PI;
+      group.append(element('path', {
+        class: 'flow-chevron', d: short ? 'M-4 -4 L0 0 L-4 4' : 'M-4 -5 L1 0 L-4 5',
+        transform: `translate(${tip.x} ${tip.y}) rotate(${angle})`,
+      }));
+    }
+
+    function buildRoute(key, watts, index, geometry) {
+      const route = { ...routes[key], color: routeColor(key) };
+      const { from, to, a, b, link } = routeGeometry(key, geometry);
+
       const group = element('g', { 'data-comet-route':key, 'data-watts':watts });
       group.style.setProperty('--comet-color', route.color);
-      const track = element('path', { class:'comet-track', stroke:route.color, d:pathData(link) });
+      const d = pathData(link, 0, link.length, Math.max(80, Math.ceil(link.length / 3)));
+      const track = element('path', { class:'comet-track', stroke:route.color, d });
       // A quiet surface-coloured underlay keeps routes readable over the artwork.
-      const underlay = element('path', { class:'comet-track-underlay', fill:'none', stroke:'none', d:pathData(link) });
+      const underlay = element('path', { class:'comet-track-underlay', fill:'none', stroke:'none', d });
       group.append(underlay, track);
-      for (const p of [a,b]) group.append(element('circle', { class:'comet-port', cx:p.x, cy:p.y, r:'2' }));
+      addMarkers(group, a, b, link);
       const source = borderBranches(from,a,true), target = borderBranches(to,b,false);
       const timing = timings(link.length), schedule = cadence(watts, timing);
       const beams = Array.from({length:schedule.beams}, (_, index) => {
@@ -403,8 +477,9 @@ window.energyComets = (() => {
       const bounds = scene.getBoundingClientRect();
       if (!bounds.width || !bounds.height) return;
       const keys = Object.keys(routes).filter(key => wattsByRoute[key] >= .5);
+      const geometry = sceneGeometry(bounds);
       const signature = JSON.stringify([bounds.width, bounds.height,
-        Object.keys(cards).map(name => card(name, bounds)),
+        geometry.boxes,
         keys.map(key => [key, cadence(wattsByRoute[key], timings(0)).beams])]);
       // Polling/translation updates must not restart a cycle unless geometry or
       // routing actually changed. Watt changes within a tier only update metadata.
@@ -413,11 +488,13 @@ window.energyComets = (() => {
         return;
       }
       layoutSignature = signature;
+      scene.style.setProperty('--diagram-size', geometry.size + 'px');
+      scene.style.setProperty('--diagram-top', geometry.top + 'px');
       cancelFrame(); clearParticles();
       active.forEach(route => route.group.remove());
       borderEffects.forEach(effect => effect.node.remove()); borderEffects.clear();
       svg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
-      active = keys.map((key, index) => buildRoute(key, wattsByRoute[key], index, bounds));
+      active = keys.map((key, index) => buildRoute(key, wattsByRoute[key], index, geometry));
       const lanes = new Map(active.flatMap(route => [[route.from, route.from], [route.targetLane, route.to]]));
       for (const [lane, box] of lanes) {
         const node = element('g', { 'data-border-box': box, 'data-border-lane': lane, 'data-active': 'false' });
@@ -443,6 +520,9 @@ window.energyComets = (() => {
       visibilityChanged();
     });
     visibilityObserver?.observe(scene);
+    // A seasonal class can move the cards without resizing them.
+    const placement = !document.body || typeof MutationObserver === 'undefined' ? null : new MutationObserver(scheduleLayout);
+    placement?.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     observer.observe(scene);
     Object.values(cards).forEach(node => observer.observe(node));
     media.addEventListener('change', updateMotion);
@@ -468,6 +548,9 @@ window.energyComets = (() => {
         cancelFrame();
         if (layoutFrame !== null) cancelAnimationFrame(layoutFrame);
         observer.disconnect();
+        placement?.disconnect();
+        scene.style.removeProperty('--diagram-size');
+        scene.style.removeProperty('--diagram-top');
         visibilityObserver?.disconnect();
         media.removeEventListener('change', updateMotion);
         document.removeEventListener('visibilitychange', visibilityChanged);
@@ -1206,6 +1289,7 @@ function resumeOverview() {
   refresh({ resuming: true });
 }
 if (demo) {
+  scene.classList.add('sample-flow');
   document.querySelector('.demo').lastChild.textContent = ' Demo preview';
   document.querySelector('#scene-status').textContent = 'Sample energy flow';
   const previewChoice = document.createElement('select');
