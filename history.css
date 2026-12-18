@@ -311,3 +311,62 @@ html[data-theme="dark"] .history-page :is(.chart-area, .averaging-control select
   line-height: 1.55;
 }
 .charging-discrepancy strong { display: block; }
+
+/* The same shape and colour identify an interval in the plot and its key. */
+.chart-card {
+  --highlight-amber: #a45b08;
+  --highlight-blue: #306d94;
+  --highlight-violet: #7455a0;
+}
+[data-theme="dark"] .chart-card {
+  --highlight-amber: #ffc573;
+  --highlight-blue: #85c3ee;
+  --highlight-violet: #ccb0f9;
+}
+[data-highlight="jump"], [data-highlight="mismatch"] { --highlight: var(--highlight-amber); }
+[data-highlight="gap"] { --highlight: var(--highlight-blue); --stripe-angle: 35deg; }
+[data-highlight="missing"] { --highlight: var(--highlight-violet); --stripe-angle: -35deg; }
+.chart-area [data-highlight] { color: var(--highlight); }
+.chart-area .jump-guide { stroke: currentColor; stroke-width: 1.25; stroke-dasharray: 3 4; opacity: .8; }
+.chart-area .jump-diamond { fill: currentColor; stroke: var(--theme-surface); stroke-width: 1.6; }
+.chart-area .gap-band { stroke: currentColor; stroke-width: .8; stroke-opacity: .65; }
+.history-highlights { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 10px; }
+.history-highlights button {
+  display: inline-flex; gap: 8px; align-items: center;
+  max-width: 100%; padding: 6px 10px; min-height: 38px; text-align: start;
+  font-size: 12px; font-weight: 500; line-height: 1.4; color: var(--theme-text);
+  border: 1px solid transparent; border-radius: 8px;
+  background: color-mix(in srgb, var(--highlight) 7%, var(--theme-surface));
+}
+.history-highlights button::before, .highlight-detail b::before {
+  content: ''; display: inline-block; flex: none; width: 12px; height: 12px;
+  border-radius: 2px; background: var(--highlight);
+}
+.history-highlights button:is([data-highlight="jump"], [data-highlight="mismatch"])::before,
+.highlight-detail:is([data-highlight="jump"], [data-highlight="mismatch"]) b::before {
+  width: 10px; height: 10px; margin-inline: 1px; transform: rotate(45deg);
+}
+.history-highlights button:is([data-highlight="gap"], [data-highlight="missing"])::before,
+.highlight-detail:is([data-highlight="gap"], [data-highlight="missing"]) b::before {
+  border: 1px solid var(--highlight);
+  background: repeating-linear-gradient(var(--stripe-angle), transparent 0 2px, var(--highlight) 2px 3px);
+}
+.history-highlights button b, .highlight-detail b {
+  font-weight: 650; color: var(--highlight); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.history-highlights button::after {
+  content: ''; width: 6px; height: 6px; flex: none; margin-inline: 1px 2px;
+  border-top: 1.5px solid var(--highlight); border-right: 1.5px solid var(--highlight);
+  transform: rotate(45deg);
+}
+.history-highlights button:is(:hover, :focus-visible, .is-inspected) { border-color: var(--highlight); }
+.highlight-detail {
+  display: flex; gap: 4px 16px; flex-wrap: wrap; align-items: baseline;
+  border-top: 1px solid var(--theme-border); margin-top: 8px; padding-top: 8px;
+  line-height: 1.6; font-size: 12px; color: var(--theme-text);
+}
+.highlight-detail b { display: inline-flex; align-items: center; gap: 8px; white-space: normal; }
+@media (max-width: 680px) {
+  .history-highlights { gap: 5px 8px; }
+  .history-highlights button { min-height: 44px; padding-inline: 9px; font-size: 12px; }
+}

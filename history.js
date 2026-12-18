@@ -57,9 +57,11 @@ const summaryLabels = { pv: 'Solar generated', grid: 'Grid consumed', grid_house
   load: 'House usage', battery: 'Battery supplied', battery_charged: 'Battery charged', solar_to_house: 'Solar to house' };
 const summaryMetricKeys = { solar_to_house: 'pv', battery_charged: 'soc' };
 const historyData = createHistoryDataCache();
+const historyHighlights = createHistoryHighlights();
 let aggregationCache = { rows: null, from: null, to: null, steps: new Map() };
 let summaryCache = null;
 let rawRows = [];
+let readingEvents = [];
 let modeRows = [];
 let modeRecordedFrom = null;
 let showMode = true;
@@ -256,6 +258,206 @@ async function json(url) {
   if (!response.ok) throw new Error('History unavailable');
   return response.json();
 }
+// Annotations only. Neither averages nor totals are derived from these events.
+function createHistoryHighlights() {
+  const jumpThreshold = 10;
+  const messages = {
+    en: {
+      jump: 'Charge jumps', gap: 'Monitoring gaps', missing: 'Battery % missing',
+      mismatch: 'Charging mismatch', next: 'Inspect next interval',
+      jumpInfo: 'The reported charge changed by at least {n} percentage points in one minute.',
+      gapInfo: 'No measurements were recorded during this interval.',
+      missingInfo: 'Other readings continued while the battery percentage was unavailable.',
+      mismatchInfo: 'The recorded charging readings disagree.',
+    },
+    el: {
+      jump: 'Απότομες μεταβολές', gap: 'Κενά καταγραφής', missing: 'Χωρίς ένδειξη φόρτισης',
+      mismatch: 'Ασυμφωνία φόρτισης', next: 'Προβολή επόμενου διαστήματος',
+      jumpInfo: 'Το ποσοστό φόρτισης που καταγράφηκε άλλαξε κατά τουλάχιστον {n} ποσοστιαίες μονάδες σε ένα λεπτό.',
+      gapInfo: 'Δεν καταγράφηκαν μετρήσεις σε αυτό το διάστημα.',
+      missingInfo: 'Οι υπόλοιπες μετρήσεις συνεχίστηκαν χωρίς ένδειξη του ποσοστού φόρτισης.',
+      mismatchInfo: 'Οι καταγεγραμμένες μετρήσεις φόρτισης διαφέρουν μεταξύ τους.',
+    },
+    ru: {
+      jump: 'Скачки заряда', gap: 'Перерывы в записи', missing: 'Нет данных о заряде',
+      mismatch: 'Расхождение показаний', next: 'Показать следующий интервал',
+      jumpInfo: 'За минуту показание заряда изменилось как минимум на {n} процентных пунктов.',
+      gapInfo: 'В этот период показания не записывались.',
+      missingInfo: 'Процент заряда был недоступен, остальные показания продолжали записываться.',
+      mismatchInfo: 'Записанные показания зарядки расходятся.',
+    },
+  };
+
+  function valid(row, key) {
+    return Number.isFinite(row.values?.[key]) && Number.isFinite(row.counts?.[key]) && row.counts[key] > 0;
+  }
+
+  // Scan once per snapshot, before display averaging. A missing minute is not
+  // a zero. Do not compare two charge readings on opposite sides of a gap.
+  function scan(rows, range, cutoff, hasEarlierDay) {
+    const start = Math.ceil(range.from / 60) * 60;
+    const end = Math.floor(Math.min(range.to, cutoff) / 60) * 60;
+    if (!(end > start)) return [];
+    const events = [];
+    const tails = {};
+    function add(kind, from, to) {
+      if (from >= to) return;
+      if (tails[kind]?.to === from) tails[kind].to = to;
+      else {
+        tails[kind] = { kind, from, to };
+        events.push(tails[kind]);
+      }
+    }
+    let next = hasEarlierDay ? start : null;
+    let previous = null;
+    // Day files are ordinarily in chronological order. Keep the source intact.
+    if (rows.some((row, i) => i && row.t < rows[i - 1].t)) rows = [...rows].sort((a, b) => a.t - b.t);
+    for (const row of rows) {
+      const t = row.t;
+      if (!Number.isFinite(t) || t < start || t >= end || (next !== null && t < next)) continue;
+      const charge = valid(row, 'soc') ? row.values.soc : null;
+      if (charge === null && !Object.keys(row.values || {}).some(key => valid(row, key))) continue;
+      if (next !== null) add('gap', next, t);
+      if (charge === null) add('missing', t, t + 60);
+      else if (t === next && previous !== null && Math.abs(charge - previous) >= jumpThreshold) {
+        events.push({ kind: 'jump', from: t, to: t + 60, before: previous, after: charge });
+      }
+      if (valid(row, 'charging_discrepancy_w') && Number.isInteger(row.counts.charging_discrepancy_w)
+          && row.values.charging_discrepancy_w > 0) {
+        add('mismatch', t, t + 60);
+      }
+      previous = charge;
+      next = t + 60;
+    }
+    if (next !== null) add('gap', next, end);
+    return events;
+  }
+
+  function visible(events, group, keys, view) {
+    const kinds = new Set(['gap']);
+    if (group === 'soc') { kinds.add('jump'); kinds.add('missing'); }
+    if (group === 'power' && keys.some(key => ['battery', 'grid', 'grid_battery', 'pv'].includes(key))) kinds.add('mismatch');
+    return events.filter(e => kinds.has(e.kind) && e.from < view.to && e.to > view.from)
+      .map(e => ({ ...e, from: Math.max(e.from, view.from), to: Math.min(e.to, view.to) }));
+  }
+
+  function duration(seconds) {
+    const minutes = Math.round(seconds / 60);
+    const unit = (value, name) => new Intl.NumberFormat(window.energyI18n.locale, {
+      style: 'unit', unit: name, unitDisplay: 'short',
+    }).format(value);
+    return [minutes >= 60 && unit(Math.floor(minutes / 60), 'hour'),
+      minutes % 60 && unit(minutes % 60, 'minute')].filter(Boolean).join(' ');
+  }
+
+  function mount({ events, group, keys, view, step, card, area, svg, tip, x, y, top, bottom,
+    svgElement, display, timeFormat, dateFormat, inspect }) {
+    const items = visible(events, group, keys, view);
+    if (!items.length) return null;
+    const copy = messages[document.documentElement.lang] || messages.en;
+    const legend = document.createElement('div');
+    legend.className = 'history-highlights';
+    card.insertBefore(legend, area);
+    const bands = svgElement('g', { 'aria-hidden': 'true' });
+    svg.insertBefore(bands, svg.querySelector('[data-series]'));
+    const marks = svgElement('g', { 'aria-hidden': 'true' });
+    svg.append(marks);
+    const buttons = new Map();
+    let current = null;
+
+    for (const kind of ['jump', 'mismatch', 'gap', 'missing']) {
+      const list = items.filter(e => e.kind === kind);
+      if (!list.length) continue;
+      const spike = kind === 'jump' || kind === 'mismatch';
+      const patternId = 'stripe-' + group + '-' + kind;
+      if (!spike) {
+        const pattern = svgElement('pattern', { id: patternId, width: 7, height: 7,
+          patternUnits: 'userSpaceOnUse', patternTransform: kind === 'gap' ? 'rotate(35)' : 'rotate(-35)' });
+        pattern.append(svgElement('rect', { width: 7, height: 7, fill: 'currentColor', opacity: .10 }),
+          svgElement('path', { d: 'M 0 0 V 7', stroke: 'currentColor', 'stroke-width': 2, opacity: .45 }));
+        pattern.dataset.highlight = kind;
+        bands.append(pattern);
+      }
+      let lastX = -Infinity;
+      const drawnHeights = new Set();
+      for (const e of list) {
+        const px = x(e.from);
+        const w = x(e.to) - px;
+        const cy = kind === 'jump' && step === 60 ? y(e.after) : top + 8;
+        // Keep both ends of a short spike even at month zoom. Only combine
+        // symbols at the same height. The buttons still visit every event.
+        const nearby = w < 2 && px - lastX < 2;
+        if (!nearby) {
+          lastX = px;
+          drawnHeights.clear();
+        }
+        const band = Math.round(cy / 12);
+        if (drawnHeights.has(band)) continue;
+        drawnHeights.add(band);
+        const mark = svgElement('g', { 'data-highlight': kind });
+        if (spike) {
+          if (!nearby) mark.append(svgElement('path', { d: 'M ' + px + ' ' + top + ' V ' + bottom, class: 'jump-guide' }));
+          mark.append(svgElement('path', { d: 'M 0 -7 L 7 0 0 7 -7 0 Z', transform: 'translate(' + px + ' ' + cy + ')', class: 'jump-diamond' }),
+            svgElement('circle', { cx: px, cy, r: 10, fill: 'transparent' }));
+          marks.append(mark);
+        } else {
+          mark.append(svgElement('rect', { x: px, width: Math.max(w, 2), y: top, height: bottom - top,
+            fill: 'url(#' + patternId + ')', class: 'gap-band' }));
+          bands.append(mark);
+        }
+        if (spike || w < 3) mark.dataset.eventTime = e.from;
+      }
+
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.highlight = kind;
+      button.dataset.historyFocus = 'highlight-' + kind;
+      button.setAttribute('aria-controls', tip.id);
+      const value = document.createElement('b');
+      value.textContent = spike ? String(list.length) : duration(list.reduce((sum, e) => sum + e.to - e.from, 0));
+      button.title = copy.next;
+      button.setAttribute('aria-label', [copy[kind], value.textContent, copy.next].join(' · '));
+      button.append(copy[kind], value);
+      button.addEventListener('click', () => inspect(list[(list.indexOf(current) + 1) % list.length].from));
+      legend.append(button);
+      buttons.set(kind, button);
+    }
+
+    function describe(timestamp, bucket) {
+      // The selected average may cover multiple events. Prefer the actual
+      // pointer minute or selected marker over the first event in the bucket.
+      const e = items.find(event => event.from <= timestamp && timestamp < event.to)
+        || items.find(event => event.from < bucket + step && event.to > bucket);
+      if (current !== e) {
+        current = e;
+        for (const [kind, button] of buttons) button.classList.toggle('is-inspected', kind === e?.kind);
+      }
+      if (!e) return;
+      const line = document.createElement('div');
+      line.className = 'highlight-detail';
+      line.dataset.highlight = e.kind;
+      const label = document.createElement('b');
+      const jump = e.kind === 'jump';
+      const start = jump ? e.from - 60 : e.from;
+      const end = jump ? e.from : e.to;
+      const date = t => dateFormat.format(t * 1000).slice(0, 5);
+      const time = t => (date(start) !== date(end) ? date(t) + ' ' : '') + timeFormat.format(t * 1000);
+      const detail = jump ? display(e.before, 'soc') + ' → ' + display(e.after, 'soc') : duration(end - start);
+      label.textContent = time(start) + '–' + time(end) + ' · ' + detail;
+      line.append(label, copy[e.kind + 'Info'].replace('{n}', jumpThreshold));
+      tip.append(line);
+    }
+    return {
+      describe,
+      target(event) {
+        const marker = event.target.closest('[data-event-time]');
+        return marker ? Number(marker.dataset.eventTime) : undefined;
+      },
+    };
+  }
+  return { scan, visible, mount };
+}
+
 function createHistoryDataCache() {
   if (window.HistoryDataCache) return new window.HistoryDataCache();
   // Older open HTML may request the updated script during deployment without
@@ -299,6 +501,7 @@ async function load({ refresh = false, keepContext = false } = {}) {
   if (previousRange?.from !== range.from || previousRange?.to !== range.to || previousRange?.step !== range.step) {
     zoom = null;
     rawRows = [];
+    readingEvents = [];
     modeRows = [];
     inspectedTime = null;
   }
@@ -339,6 +542,8 @@ async function load({ refresh = false, keepContext = false } = {}) {
     modeRecordedFrom = Number.isFinite(index.mode_recorded_from) ? index.mode_recorded_from : null;
     snapshotTime = Number.isFinite(index.updated_at) ? index.updated_at : Date.now() / 1000;
     snapshotObservedAt = observedAt;
+    readingEvents = historyHighlights.scan(rawRows, current, Math.min(snapshotTime, observedAt),
+      index.days.some(day => day < current.start));
     loading = false;
     if (refresh || !nextRefreshAt) nextRefreshAt = Date.now() + refreshCooldown;
     render();
@@ -494,7 +699,8 @@ function renderView() {
   const inspectors = [];
   const byTime = new Map(points.map(p => [p.t, p]));
   function inspectTogether(timestamp, group) {
-    inspectedTime = Math.max(view.from, Math.min(view.to - step, Math.floor(timestamp / step) * step));
+    // Keep the exact minute of an event even when inspecting an hourly average.
+    inspectedTime = Math.max(view.from, Math.min(view.to - 1, timestamp));
     for (const update of inspectors) update(inspectedTime);
     if (group) {
       const announcement = document.querySelector('#history-inspection');
@@ -610,9 +816,15 @@ function renderView() {
         item.textContent = `${metrics[key].label}: ${display(value, key)}`;
         tip.append(item);
       }
+      highlights?.describe(t, active);
     }
     inspectors.push(updateInspection);
     const inspect = (timestamp, announce = false) => inspectTogether(timestamp, announce ? group : null);
+    card.append(area, tip);
+    const highlights = loading || hasError ? null : historyHighlights.mount({
+      events: readingEvents, group, keys, view, step, card, area, svg, tip, x, y, top, bottom,
+      svgElement, display, timeFormat, dateFormat, inspect: timestamp => inspect(timestamp, true),
+    });
     const selection = svgElement('rect', { y: top, height: bottom - top, class: 'zoom-selection', visibility: 'hidden' });
     svg.append(selection);
     let drag = null;
@@ -629,14 +841,14 @@ function renderView() {
         selection.setAttribute('x', x(Math.min(drag.time, t)));
         selection.setAttribute('width', Math.abs(x(t) - x(drag.time)));
         selection.setAttribute('visibility', 'visible');
-      } else if (!drag) inspect(t);
+      } else if (!drag) inspect(highlights?.target(event) ?? t);
     });
     area.addEventListener('pointerdown', event => {
       if (event.target.closest('[data-peak-time]')) return;
       if (event.button !== 0 || loading || hasError) return;
-      drag = { id: event.pointerId, time: pointerTime(event), clientX: event.clientX };
+      drag = { id: event.pointerId, time: pointerTime(event), clientX: event.clientX, eventTime: highlights?.target(event) };
       area.setPointerCapture(event.pointerId);
-      inspect(drag.time);
+      inspect(drag.eventTime ?? drag.time);
     });
     area.addEventListener('pointerup', event => {
       if (!drag || event.pointerId !== drag.id) return;
@@ -645,7 +857,7 @@ function renderView() {
       if (area.hasPointerCapture(event.pointerId)) area.releasePointerCapture(event.pointerId);
       selection.setAttribute('visibility', 'hidden');
       const end = pointerTime(event);
-      if (Math.abs(event.clientX - start.clientX) < 12) { inspect(end); return; }
+      if (Math.abs(event.clientX - start.clientX) < 12) { inspect(start.eventTime ?? end); return; }
       const from = Math.max(view.from, Math.floor(Math.min(start.time, end) / 60) * 60);
       const to = Math.min(view.to, Math.ceil(Math.max(start.time, end) / 60) * 60);
       if (to - from < 120) return;
@@ -660,7 +872,6 @@ function renderView() {
         inspect(event.key === 'Home' ? view.from : event.key === 'End' ? view.to - step : active + (event.key === 'ArrowLeft' ? -step : step), true);
       }
     });
-    card.append(area, tip);
     renderPeaks(card, area, svg, keys, x, y, width, timestamp => inspect(timestamp, true));
     container.append(card);
   }
